@@ -38,6 +38,6 @@ their original notices and licenses. See [third-party notices](THIRD_PARTY_NOTIC
   </a>
   &nbsp;&nbsp;
   <a href="https://t.me/sinascorpiondev" target="_blank" rel="noreferrer noopener">
-    <img src="https://img.shields.io/badge/Telegram-@sinascorpiondev-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram @sinascorpiondev" height="44">
+    <img src="assets/telegram-icon.svg" alt="Telegram" height="44">
   </a>
 </p>
