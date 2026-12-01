@@ -30,8 +30,14 @@ does not imply every advanced option works with every other engine.
 SpicyVPN client changes are distributed under AGPL-3.0. Third-party files retain
 their original notices and licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
-## Donate
+## Support
 
-<a href="https://nowpayments.io/donation?api_key=8b06749b-45a1-43aa-983f-986d9d6f38cf" target="_blank" rel="noreferrer noopener">
-  <img src="https://nowpayments.io/images/embeds/donation-button-white.svg" alt="Cryptocurrency & Bitcoin donation button by NOWPayments">
-</a>
+<p>
+  <a href="https://nowpayments.io/donation?api_key=8b06749b-45a1-43aa-983f-986d9d6f38cf" target="_blank" rel="noreferrer noopener">
+    <img src="https://nowpayments.io/images/embeds/donation-button-white.svg" alt="Cryptocurrency & Bitcoin donation button by NOWPayments" height="44">
+  </a>
+  &nbsp;&nbsp;
+  <a href="https://t.me/sinascorpiondev" target="_blank" rel="noreferrer noopener">
+    <img src="https://img.shields.io/badge/Telegram-@sinascorpiondev-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram @sinascorpiondev" height="44">
+  </a>
+</p>
