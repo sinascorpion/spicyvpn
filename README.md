@@ -4,7 +4,7 @@
 
 Multi-engine VPN client
 
-## Android Features
+## Features
 
 - Auto, Manual and Custom connection modes.
 - Configuration imports, subscription groups, folders and sharing.
