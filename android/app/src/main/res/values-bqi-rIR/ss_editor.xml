@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ss_plugin_label">افزونه SIP002 (اختیاری)</string>
+    <string name="ss_uot_label">UDP رو TCP</string>
+    <string name="ss_mux_label">چندگانه‌سازی اتصال</string>
+    <string name="ss_plugin_invalid">ای افزونه یا روش اتصال پشتیبانی نی‌بو</string>
+</resources>

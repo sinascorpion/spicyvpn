@@ -280,16 +280,16 @@ impl BridgeConfig {
     ///
     /// Kept out of the loopback case deliberately: a password there guards
     /// nothing, and would break every local client that has none configured.
-    fn access(&self) -> aether::socks::Access {
+    fn access(&self) -> aether::embedded_socks::Access {
         let credentials = if self.lan_sharing && !self.lan_username.is_empty() {
-            Some(aether::socks::Credentials {
+            Some(aether::embedded_socks::Credentials {
                 username: self.lan_username.clone(),
                 password: self.lan_password.clone(),
             })
         } else {
             None
         };
-        aether::socks::Access { credentials }
+        aether::embedded_socks::Access { credentials }
     }
 
     fn apply_environment(&self) {
@@ -303,8 +303,17 @@ impl BridgeConfig {
         }
 
         std::env::set_var("AETHER_NOIZE", &self.noize);
-        set_or_clear("AETHER_WIW_OUTER_PEER", &self.wiw_outer);
-        set_or_clear("AETHER_WIW_INNER_PEER", &self.wiw_inner);
+        // The public website serves a different key from the pinned MASQUE gateway.
+        std::env::set_var("AETHER_MASQUE_SNI", "masque.cloudflareclient.com");
+        std::env::set_var("AETHER_TLS_VERIFY", "1");
+        set_or_clear("AETHER_WIW_OUTER_PEER", if self.transport == "wiw" { &self.wiw_outer } else { "" });
+        set_or_clear("AETHER_WIW_INNER_PEER", if self.transport == "wiw" { &self.wiw_inner } else { "" });
+        set_or_clear("AETHER_MIM_OUTER_PEER", if self.transport == "mim" { &self.wiw_outer } else { "" });
+        set_or_clear("AETHER_MIM_INNER_PEER", if self.transport == "mim" { &self.wiw_inner } else { "" });
+        set_or_clear("AETHER_GOOL_INNER", if self.transport == "gool" { &self.wiw_inner } else { "" });
+        std::env::remove_var("AETHER_GOOL_MODE");
+        std::env::remove_var("AETHER_MIM_PEERS");
+        std::env::remove_var("AETHER_WIW_PEERS");
         if self.transport == "gool" {
             std::env::set_var("SPICY_AETHER_GOOL", "1");
         } else {

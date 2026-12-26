@@ -28,15 +28,28 @@ def main():
     content = fetch(url)
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         staged = {}
+        legacy = {}
+        geo = {name: archive.read('res/raw/' + name) for name in ('geoip', 'geoip6')}
+        if not all(geo.values()):
+            raise RuntimeError("Empty Tor country database")
         for abi, machine in ABIS.items():
-            binary = archive.read(f"jni/{abi}/libtor.so")
+            entry = f"jni/{abi}/libtor.so"
+            if abi == 'x86' and entry not in archive.namelist():
+                binary = (ROOT / 'android/app/src/main/jniLibs/x86/libtor.so').read_bytes()
+                legacy[abi] = versions['Tor'].get('legacy', {}).get(abi, versions['Tor']['version'])
+            else:
+                binary = archive.read(entry)
             if binary[:4] != b'\x7fELF' or int.from_bytes(binary[18:20], 'little') != machine:
                 raise RuntimeError("Invalid Tor ABI: " + abi)
             staged[abi] = binary
     for abi, binary in staged.items():
         destination = ROOT / "android/app/src/main/jniLibs" / abi / "libtor.so"
         destination.write_bytes(binary)
-    versions['Tor'] = {'version': latest, 'source': url, 'sha256': hashlib.sha256(content).hexdigest()}
+    for name, data in geo.items():
+        (manifest.parent / ('tor_' + name)).write_bytes(data)
+    versions['Tor'] = {'version': latest, 'source': url, 'sha256': hashlib.sha256(content).hexdigest(), 'legacy': legacy}
+    if legacy:
+        print("Retained previous x86 Tor, not supplied by upstream:", legacy)
     manifest.write_text(json.dumps(versions, indent=2) + '\n')
     print("Installed official Tor " + latest)
 

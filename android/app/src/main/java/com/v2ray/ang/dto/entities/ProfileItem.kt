@@ -20,6 +20,9 @@ data class ProfileItem(
 
     var password: String? = null,
     var method: String? = null,
+    var ssPlugin: String? = null,
+    var ssUdpOverTcp: Boolean? = null,
+    var ssMux: Boolean? = null,
     var flow: String? = null,
     var username: String? = null,
 
@@ -93,49 +96,18 @@ data class ProfileItem(
         return Utils.getIpv6Address(server) + ":" + serverPort
     }
 
-    override fun equals(other: Any?): Boolean {
-        if (other == null) return false
-        val obj = other as ProfileItem
+    // Duplicate detection compares connection behavior, not display metadata.
+    private fun connectionIdentity(): List<Any?> = listOf(
+        configType, server, serverPort, username, password, method, ssPlugin, ssUdpOverTcp, ssMux, flow,
+        network, headerType, host, path, seed, kcpMtu, kcpTti, quicSecurity, quicKey, mode, serviceName,
+        authority, xhttpMode, xhttpExtra, finalMask, security, sni, alpn, fingerPrint, cipherSuites,
+        insecure, echConfigList, verifyPeerCertByName, pinnedCA256, publicKey, shortId, spiderX, mldsa65Verify,
+        secretKey, preSharedKey, localAddress, reserved, mtu, amneziaOptions, obfsPassword, portHopping,
+        portHoppingInterval, pinSHA256, bandwidthDown, bandwidthUp, sshPrivateKey, sshKeyPassphrase,
+        sshUdpGatewayHost, sshUdpGatewayPort, sshUpstreamProxy, nativeConfig, dnsOnlyResolver,
+        policyGroupType, policyGroupSubscriptionId, policyGroupFilter, proxyChainProfiles, browserDialerMode
+    )
 
-        return (this.server == obj.server
-                && this.serverPort == obj.serverPort
-                && this.password == obj.password
-                && this.method == obj.method
-                && this.flow == obj.flow
-                && this.username == obj.username
-
-                && this.network == obj.network
-                && this.headerType == obj.headerType
-                && this.host == obj.host
-                && this.path == obj.path
-                && this.seed == obj.seed
-                && this.kcpMtu == obj.kcpMtu
-                && this.kcpTti == obj.kcpTti
-                && this.quicSecurity == obj.quicSecurity
-                && this.quicKey == obj.quicKey
-                && this.mode == obj.mode
-                && this.serviceName == obj.serviceName
-                && this.authority == obj.authority
-                && this.xhttpMode == obj.xhttpMode
-
-                && this.security == obj.security
-                && this.sni == obj.sni
-                && this.alpn == obj.alpn
-                && this.fingerPrint == obj.fingerPrint
-                && this.cipherSuites == obj.cipherSuites
-                && this.publicKey == obj.publicKey
-                && this.shortId == obj.shortId
-
-                && this.secretKey == obj.secretKey
-                && this.localAddress == obj.localAddress
-                && this.reserved == obj.reserved
-                && this.mtu == obj.mtu
-
-                && this.obfsPassword == obj.obfsPassword
-                && this.portHopping == obj.portHopping
-                && this.portHoppingInterval == obj.portHoppingInterval
-                && this.pinnedCA256 == obj.pinnedCA256
-                && this.proxyChainProfiles == obj.proxyChainProfiles
-                )
-    }
+    override fun equals(other: Any?): Boolean = other is ProfileItem && connectionIdentity() == other.connectionIdentity()
+    override fun hashCode(): Int = connectionIdentity().hashCode()
 }

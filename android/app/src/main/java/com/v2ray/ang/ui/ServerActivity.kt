@@ -102,6 +102,9 @@ class ServerActivity : BaseActivity() {
     private val et_address: EditText by lazy { findViewById(R.id.et_address) }
     private val et_port: EditText by lazy { findViewById(R.id.et_port) }
     private val et_id: EditText by lazy { findViewById(R.id.et_id) }
+    private val et_ss_plugin: EditText? by lazy { findViewById(R.id.et_ss_plugin) }
+    private val cb_ss_uot: android.widget.CheckBox? by lazy { findViewById(R.id.cb_ss_uot) }
+    private val cb_ss_mux: android.widget.CheckBox? by lazy { findViewById(R.id.cb_ss_mux) }
     private val et_security: EditText? by lazy { findViewById(R.id.et_security) }
     private val sp_flow: Spinner? by lazy { findViewById(R.id.sp_flow) }
     private val sp_security: Spinner? by lazy { findViewById(R.id.sp_security) }
@@ -407,6 +410,9 @@ class ServerActivity : BaseActivity() {
         }
         val securityEncryptions =
             if (config.configType == EConfigType.SHADOWSOCKS) shadowsocksSecuritys else securitys
+        et_ss_plugin?.text = Utils.getEditable(config.ssPlugin)
+        cb_ss_uot?.isChecked = config.ssUdpOverTcp == true
+        cb_ss_mux?.isChecked = config.ssMux == true
         val security = Utils.arrayFind(securityEncryptions, config.method.orEmpty())
         if (security >= 0) {
             sp_security?.setSelection(security)
@@ -540,6 +546,18 @@ class ServerActivity : BaseActivity() {
         saveCommon(config)
         saveStreamSettings(config)
         saveTls(config)
+        if (config.configType == EConfigType.SHADOWSOCKS) {
+            val plugin = config.ssPlugin
+            if (!plugin.isNullOrBlank() && runCatching { com.v2ray.ang.fmt.ShadowsocksPluginConfig.options(plugin) }.isFailure) {
+                toast(R.string.ss_plugin_invalid)
+                return false
+            }
+            if (plugin.isNullOrBlank() && (config.ssUdpOverTcp == true || config.ssMux == true) &&
+                (config.network !in listOf(null, "", "tcp") || config.headerType == "http" || !config.security.isNullOrBlank())) {
+                toast(R.string.ss_plugin_invalid)
+                return false
+            }
+        }
 
         config.description = AngConfigManager.generateDescription(config)
 
@@ -569,6 +587,9 @@ class ServerActivity : BaseActivity() {
             config.flow = flows[sp_flow?.selectedItemPosition ?: 0]
         } else if (config.configType == EConfigType.SHADOWSOCKS) {
             config.method = shadowsocksSecuritys[sp_security?.selectedItemPosition ?: 0]
+            config.ssPlugin = et_ss_plugin?.text?.toString()?.trim()?.nullIfBlank()
+            config.ssUdpOverTcp = cb_ss_uot?.isChecked
+            config.ssMux = cb_ss_mux?.isChecked
         } else if (config.configType == EConfigType.SOCKS || config.configType == EConfigType.HTTP) {
             if (!TextUtils.isEmpty(et_security?.text) || !TextUtils.isEmpty(et_id.text)) {
                 config.username = et_security?.text.toString().trim()

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ss_plugin_label">Плагин SIP002 (необязательно)</string>
+    <string name="ss_uot_label">UDP через TCP</string>
+    <string name="ss_mux_label">Мультиплексирование</string>
+    <string name="ss_plugin_invalid">Плагин или сочетание транспортов не поддерживается</string>
+</resources>

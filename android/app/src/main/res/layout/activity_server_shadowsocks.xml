@@ -54,6 +54,28 @@
                 android:entries="@array/ss_securitys" />
         </LinearLayout>
 
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/padding_spacing_dp16"
+            android:text="@string/ss_plugin_label" />
+        <EditText
+            android:id="@+id/et_ss_plugin"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:inputType="textVisiblePassword"
+            android:hint="v2ray-plugin;mode=websocket" />
+        <CheckBox
+            android:id="@+id/cb_ss_uot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/ss_uot_label" />
+        <CheckBox
+            android:id="@+id/cb_ss_mux"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/ss_mux_label" />
+
         <include layout="@layout/layout_transport" />
 
         <include layout="@layout/layout_tls" />

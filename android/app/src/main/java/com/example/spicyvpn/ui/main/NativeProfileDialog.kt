@@ -24,6 +24,16 @@ fun NativeProfileDialog(protocol: String, onDismiss: () -> Unit, onImport: (Stri
     var method by remember { mutableStateOf("0") }
     var resolvers by remember { mutableStateOf("1.1.1.1:53\n8.8.8.8:53") }
     var aetherProtocol by remember { mutableStateOf("gool") }
+    var aetherH2 by remember { mutableStateOf(true) }
+    var aetherScan by remember { mutableStateOf("balanced") }
+    var aetherIp by remember { mutableStateOf("v4") }
+    var aetherPeer by remember { mutableStateOf("") }
+    var aetherOuter by remember { mutableStateOf("") }
+    var aetherInner by remember { mutableStateOf("") }
+    var aetherDns by remember { mutableStateOf("") }
+    var aetherUpstream by remember { mutableStateOf("") }
+    var aetherFragment by remember { mutableStateOf(false) }
+    var aetherEch by remember { mutableStateOf(false) }
     var raw by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -35,6 +45,27 @@ fun NativeProfileDialog(protocol: String, onDismiss: () -> Unit, onImport: (Stri
                 listOf("gool" to "Gool (HTTP/2)", "h2" to "MASQUE HTTP/2", "h3" to "MASQUE HTTP/3", "wg" to "WireGuard", "wiw" to "WARP-in-WARP", "mim" to "MASQUE-in-MASQUE").forEach { (value, label) ->
                     Row { RadioButton(aetherProtocol == value, { aetherProtocol = value }); Text(label, Modifier.padding(top = 12.dp)) }
                 }
+                if (aetherProtocol in listOf("gool", "mim")) Row {
+                    Text("HTTP/2", Modifier.weight(1f)); Switch(aetherH2, { aetherH2 = it })
+                }
+                Text("Scan mode")
+                listOf("turbo","balanced","thorough","verified","ironclad").forEach { value ->
+                    Row { RadioButton(aetherScan == value, { aetherScan = value }); Text(value, Modifier.padding(top = 12.dp)) }
+                }
+                Text("IP version")
+                Row { listOf("v4","v6","both").forEach { value ->
+                    RadioButton(aetherIp == value, { aetherIp = value }); Text(value)
+                } }
+                OutlinedTextField(aetherPeer, { aetherPeer = it }, label = { Text("Peer (IP:port)") }, modifier = Modifier.fillMaxWidth())
+                if (aetherProtocol in listOf("wiw","mim")) {
+                    OutlinedTextField(aetherOuter, { aetherOuter = it }, label = { Text("Outer peer") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(aetherInner, { aetherInner = it }, label = { Text("Inner peer") }, modifier = Modifier.fillMaxWidth())
+                }
+                if (aetherProtocol == "gool") OutlinedTextField(aetherInner, { aetherInner = it }, label = { Text("WireGuard inner peer") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(aetherDns, { aetherDns = it }, label = { Text("Tunnel DNS") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(aetherUpstream, { aetherUpstream = it }, label = { Text("Upstream SOCKS5 proxy") }, modifier = Modifier.fillMaxWidth())
+                Row { Text("TLS fragmentation", Modifier.weight(1f)); Switch(aetherFragment, { aetherFragment = it }) }
+                Row { Text("ECH", Modifier.weight(1f)); Switch(aetherEch, { aetherEch = it }) }
             } else if (protocol == "openconnect") {
                 OutlinedTextField(host, { host = it }, label = { Text(stringResource(R.string.server_address)) }, placeholder = { Text("vpn.example.com:443/group") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(user, { user = it }, label = { Text(stringResource(R.string.ssh_username)) }, modifier = Modifier.fillMaxWidth())
@@ -56,7 +87,23 @@ fun NativeProfileDialog(protocol: String, onDismiss: () -> Unit, onImport: (Stri
         Button(onClick = {
             val content = runCatching {
                 if (raw.isNotBlank()) raw.trim() else when (protocol) {
-                    "aether" -> "aether://?protocol=$aetherProtocol&h2=1"
+                    "aether" -> android.net.Uri.Builder().scheme("aether").authority("connect")
+                        .appendQueryParameter("protocol", aetherProtocol)
+                        .appendQueryParameter("h2", if (aetherH2) "1" else "0")
+                        .appendQueryParameter("scan", aetherScan)
+                        .appendQueryParameter("ip", aetherIp)
+                        .apply {
+                            if (aetherPeer.isNotBlank()) appendQueryParameter("peer", aetherPeer.trim())
+                            if (aetherProtocol in listOf("wiw","mim")) {
+                                if (aetherOuter.isNotBlank()) appendQueryParameter("outer", aetherOuter.trim())
+                                if (aetherInner.isNotBlank()) appendQueryParameter("inner", aetherInner.trim())
+                            }
+                            if (aetherProtocol == "gool" && aetherInner.isNotBlank()) appendQueryParameter("goolPeer", aetherInner.trim())
+                            if (aetherDns.isNotBlank()) appendQueryParameter("dns", aetherDns.trim())
+                            if (aetherUpstream.isNotBlank()) appendQueryParameter("proxy", aetherUpstream.trim())
+                            if (aetherFragment) appendQueryParameter("fragment", "1")
+                            if (aetherEch) appendQueryParameter("ech", "auto")
+                        }.build().toString()
                     "openconnect" -> {
                         val address = host.trim().removePrefix("https://").removePrefix("openconnect://")
                         require(address.isNotBlank() && !address.contains('@'))

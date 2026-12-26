@@ -2,13 +2,13 @@
   "Aether": {
     "repository": "https://github.com/CluvexStudio/Aether.git",
     "api": "CluvexStudio/Aether",
-    "revision": "d58f9d568083129ce2c767c85054021eb3ee6a38",
+    "revision": "88393a60b4976f334446ce59f125fa7426fa4ec7",
     "directory": "android/native/aether",
     "paths": [
       "aether",
       "quiche/Cargo.toml"
     ],
-    "version": "v2.4.0"
+    "version": "v2.5.0"
   },
   "DNSTT": {
     "repository": "https://www.bamsoftware.com/git/dnstt.git",

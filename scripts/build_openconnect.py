@@ -25,12 +25,22 @@ ARCHES = {
 def download(url, target):
     if target.exists():
         return
-    request = urllib.request.Request(url, headers={"User-Agent": "SpicyVPN-build"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        data = response.read()
-    temporary = target.with_suffix(".download")
-    temporary.write_bytes(data)
-    temporary.replace(target)
+    import time
+    last_error = None
+    for attempt in range(1, 6):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "SpicyVPN-build"})
+            with urllib.request.urlopen(request, timeout=120) as response:
+                data = response.read()
+            temporary = target.with_suffix(".download")
+            temporary.write_bytes(data)
+            temporary.replace(target)
+            return
+        except Exception as err:
+            last_error = err
+            if attempt < 5:
+                time.sleep(attempt * 2)
+    raise last_error
 
 
 def run(args, cwd, env):
@@ -53,16 +63,22 @@ def main():
     cache = ROOT / ".tmp/openconnect-downloads"
     cache.mkdir(parents=True, exist_ok=True)
     if args.update:
-        with urllib.request.urlopen("https://www.infradead.org/openconnect/download.html", timeout=60) as response:
-            releases = re.findall(r"openconnect-([0-9]+\.[0-9]+)\.tar", response.read().decode())
-        VERSIONS["OpenConnect"] = max([VERSIONS["OpenConnect"], *releases], key=lambda value: tuple(map(int, value.split('.'))))
+        try:
+            with urllib.request.urlopen("https://www.infradead.org/openconnect/download.html", timeout=60) as response:
+                releases = re.findall(r"openconnect-([0-9]+\.[0-9]+)\.tar", response.read().decode())
+            VERSIONS["OpenConnect"] = max([VERSIONS["OpenConnect"], *releases], key=lambda value: tuple(map(int, value.split('.'))))
+        except Exception as err:
+            print(f"Warning: OpenConnect version check failed ({err}); keeping {VERSIONS['OpenConnect']}", flush=True)
         releases = json.loads(fetch("https://api.github.com/repos/openssl/openssl/releases?per_page=100"))
         stable = [r["tag_name"].removeprefix("openssl-") for r in releases if not r["prerelease"] and not r["draft"]
                   and re.fullmatch(r"openssl-3\.5\.[0-9]+", r["tag_name"])]
         VERSIONS["OpenSSL"] = max([VERSIONS["OpenSSL"], *stable], key=lambda value: tuple(map(int, value.split('.'))))
-        with urllib.request.urlopen("https://download.gnome.org/sources/libxml2/2.15/", timeout=60) as response:
-            releases = re.findall(r"libxml2-(2\.15\.[0-9]+)\.tar\.xz", response.read().decode())
-        VERSIONS["libxml2"] = max([VERSIONS["libxml2"], *releases], key=lambda value: tuple(map(int, value.split('.'))))
+        try:
+            with urllib.request.urlopen("https://download.gnome.org/sources/libxml2/2.15/", timeout=60) as response:
+                releases = re.findall(r"libxml2-(2\.15\.[0-9]+)\.tar\.xz", response.read().decode())
+            VERSIONS["libxml2"] = max([VERSIONS["libxml2"], *releases], key=lambda value: tuple(map(int, value.split('.'))))
+        except Exception as err:
+            print(f"Warning: libxml2 version check failed ({err}); keeping {VERSIONS['libxml2']}", flush=True)
     oc_version, ssl_version, xml_version = (VERSIONS[name] for name in ("OpenConnect", "OpenSSL", "libxml2"))
     sources = [
         ("openconnect-" + oc_version, f"https://www.infradead.org/openconnect/download/openconnect-{oc_version}.tar.gz"),

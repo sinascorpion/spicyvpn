@@ -7,7 +7,7 @@ from update_mihomo import ROOT
 ABIS = {'arm64-v8a': 183, 'armeabi-v7a': 40, 'x86': 3, 'x86_64': 62}
 BINARIES = {'Mihomo': 'libmihomo.so', 'Aether': 'libspicyaether_core.so',
             'OpenConnect': 'libopenconnect.so', 'MasterDNS': 'libspicymasterdns.so',
-            'StormDNS': 'libspicystormdns.so', 'Tor': 'libtor.so',
+            'StormDNS': 'libspicystormdns.so', 'Tor': 'libtor.so', 'Firefox': 'libfirefox.so',
             'Psiphon': 'libspicypsiphon.so', 'Lyrebird': 'liblyrebird.so', 'Conjure': 'libconjure.so'}
 
 

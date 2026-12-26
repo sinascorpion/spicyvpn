@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ss_plugin_label">SIP002 插件（可选）</string>
+    <string name="ss_uot_label">通过 TCP 传输 UDP</string>
+    <string name="ss_mux_label">多路复用</string>
+    <string name="ss_plugin_invalid">不支持此插件或传输组合</string>
+</resources>

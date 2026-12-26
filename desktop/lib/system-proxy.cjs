@@ -4,11 +4,46 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const execute = promisify(execFile);
 
+const WIN_INET_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+const WIN_PROXY_TYPES = {
+  ProxyEnable: 'REG_DWORD',
+  ProxyServer: 'REG_SZ',
+  ProxyOverride: 'REG_SZ',
+  AutoConfigURL: 'REG_SZ',
+  AutoDetect: 'REG_DWORD',
+};
+
 function ps(script) {
-  return execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 15000 });
+  const full = `$ProgressPreference='SilentlyContinue'; ${script}`;
+  return execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(full, 'utf16le').toString('base64')], { windowsHide: true, timeout: 30000 });
+}
+
+async function regQueryValue(name) {
+  try {
+    const { stdout } = await execute('reg.exe', ['query', WIN_INET_KEY, '/v', name], { windowsHide: true, timeout: 10000 });
+    const match = stdout.match(new RegExp(`^\\s*${name}\\s+(REG_\\w+)\\s+(.*)$`, 'im'));
+    if (!match) return null;
+    const [, type, raw] = match;
+    if (type === 'REG_DWORD') return parseInt(raw.trim(), 16);
+    return raw.trim();
+  } catch {
+    return null;
+  }
+}
+
+async function regSetValue(name, type, value) {
+  await execute('reg.exe', ['add', WIN_INET_KEY, '/v', name, '/t', type, '/d', String(value), '/f'], { windowsHide: true, timeout: 10000 });
+}
+
+async function regDeleteValue(name) {
+  try {
+    await execute('reg.exe', ['delete', WIN_INET_KEY, '/v', name, '/f'], { windowsHide: true, timeout: 10000 });
+  } catch {
+    // Ignore if value does not exist
+  }
 }
 class SystemProxy {
-  constructor(directory) { this.journal = path.join(directory, 'proxy-recovery.json'); }
+  constructor(directory, enginesDir) { this.journal = path.join(directory, 'proxy-recovery.json'); this.enginesDir = enginesDir; }
   async recover() {
     try { await this.restore(JSON.parse(await fs.readFile(this.journal, 'utf8'))); await fs.unlink(this.journal); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -23,8 +58,11 @@ class SystemProxy {
   }
   async snapshot() {
     if (process.platform === 'win32') {
-      const { stdout } = await ps('$p=Get-ItemProperty "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"; @{ProxyEnable=$p.ProxyEnable;ProxyServer=$p.ProxyServer;ProxyOverride=$p.ProxyOverride;AutoConfigURL=$p.AutoConfigURL;AutoDetect=$p.AutoDetect}|ConvertTo-Json -Compress');
-      return { platform: process.platform, values: JSON.parse(stdout) };
+      const values = {};
+      for (const key of Object.keys(WIN_PROXY_TYPES)) {
+        values[key] = await regQueryValue(key);
+      }
+      return { platform: process.platform, values };
     }
     if (process.platform === 'linux') {
       const entries = [['org.gnome.system.proxy', 'mode'], ['org.gnome.system.proxy.http', 'host'], ['org.gnome.system.proxy.http', 'port'], ['org.gnome.system.proxy.https', 'host'], ['org.gnome.system.proxy.https', 'port'], ['org.gnome.system.proxy.socks', 'host'], ['org.gnome.system.proxy.socks', 'port']];
@@ -53,8 +91,12 @@ class SystemProxy {
   }
   async apply(port) {
     if (process.platform === 'win32') {
-      await ps(`$p='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'; Set-ItemProperty $p ProxyEnable 1; Set-ItemProperty $p ProxyServer 'http=127.0.0.1:${port};https=127.0.0.1:${port};socks=127.0.0.1:${port}'; Set-ItemProperty $p ProxyOverride '<local>;localhost;127.*;[::1]'; Remove-ItemProperty $p AutoConfigURL -ErrorAction SilentlyContinue; Set-ItemProperty $p AutoDetect 0`);
-      await this.notifyWindows();
+      await regSetValue('ProxyEnable', 'REG_DWORD', 1);
+      await regSetValue('ProxyServer', 'REG_SZ', `127.0.0.1:${port}`);
+      await regSetValue('ProxyOverride', 'REG_SZ', 'localhost;127.*;10.*;172.16.*;192.168.*;<local>');
+      await regDeleteValue('AutoConfigURL');
+      await regSetValue('AutoDetect', 'REG_DWORD', 0);
+      await this.notifyWindows(['on', `127.0.0.1:${port}`, 'localhost;127.*;10.*;172.16.*;192.168.*;<local>']);
     } else if (process.platform === 'darwin') {
       const snapshot = JSON.parse(await fs.readFile(this.journal, 'utf8'));
       for (const { service } of snapshot.values) {
@@ -73,9 +115,15 @@ class SystemProxy {
   async restore(snapshot) {
     if (snapshot.platform !== process.platform) throw new Error('Proxy recovery belongs to another platform');
     if (process.platform === 'win32') {
-      const payload = Buffer.from(JSON.stringify(snapshot.values), 'utf8').toString('base64');
-      await ps(`$p='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'; $v=([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payload}'))|ConvertFrom-Json); foreach($k in @('ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL','AutoDetect')) { if($null -eq $v.$k) {Remove-ItemProperty $p $k -ErrorAction SilentlyContinue} else {Set-ItemProperty $p $k $v.$k} }`);
-      await this.notifyWindows();
+      const values = snapshot.values || {};
+      for (const [key, type] of Object.entries(WIN_PROXY_TYPES)) {
+        if (values[key] === null || values[key] === undefined) {
+          await regDeleteValue(key);
+        } else {
+          await regSetValue(key, type, values[key]);
+        }
+      }
+      await this.notifyWindows(values.ProxyEnable ? ['on', String(values.ProxyServer || ''), String(values.ProxyOverride || '')] : ['off']);
     } else if (process.platform === 'darwin') {
       for (const { service, proxies, pac, discovery } of snapshot.values) {
         for (const [type, value] of Object.entries(proxies)) {
@@ -89,8 +137,23 @@ class SystemProxy {
       for (const { schema, key, value } of snapshot.values) await execute('gsettings', ['set', schema, key, value]);
     }
   }
-  async notifyWindows() {
-    await ps('Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class SpicyWinInet { [DllImport("wininet.dll")] public static extern bool InternetSetOption(IntPtr h,int o,IntPtr b,int l); }\'; [SpicyWinInet]::InternetSetOption([IntPtr]::Zero,39,[IntPtr]::Zero,0)|Out-Null; [SpicyWinInet]::InternetSetOption([IntPtr]::Zero,37,[IntPtr]::Zero,0)|Out-Null');
+  async notifyWindows(args = []) {
+    const candidates = [
+      this.enginesDir ? path.join(this.enginesDir, 'sysproxy-notify.exe') : null,
+      process.resourcesPath ? path.join(process.resourcesPath, 'engines', 'sysproxy-notify.exe') : null,
+      path.join(path.dirname(__dirname), 'engines', 'sysproxy-notify.exe')
+    ].filter(Boolean);
+    for (const bin of candidates) {
+      try {
+        await execute(bin, args, { windowsHide: true, timeout: 5000 });
+        return;
+      } catch {}
+    }
+    try {
+      await ps('Add-Type -TypeDefinition \'using System; using System.Runtime.InteropServices; public static class SpicyWinInet { [DllImport("wininet.dll")] public static extern bool InternetSetOption(IntPtr h,int o,IntPtr b,int l); }\'; [SpicyWinInet]::InternetSetOption([IntPtr]::Zero,39,[IntPtr]::Zero,0)|Out-Null; [SpicyWinInet]::InternetSetOption([IntPtr]::Zero,37,[IntPtr]::Zero,0)|Out-Null');
+    } catch {
+      // Registry is already updated
+    }
   }
 }
 module.exports = { SystemProxy };

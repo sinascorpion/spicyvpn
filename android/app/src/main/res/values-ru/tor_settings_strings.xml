@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tor_settings_title">Настройки Tor</string>
+    <string name="tor_unreachable">Недоступно</string>
+    <string name="tor_broker_latency">TCP до брокера: %1$d мс</string>
+    <string name="tor_testing">Проверка…</string>
+    <string name="tor_test_broker">Проверить соединение с брокером</string>
+    <string name="tor_custom_bridges">Свои мосты (необязательно)</string>
+    <string name="tor_invalid_bridge">Все мосты должны использовать один поддерживаемый транспорт.</string>
+    <string name="tor_save">Сохранить</string>
+    <string name="tor_cancel">Отмена</string>
+</resources>

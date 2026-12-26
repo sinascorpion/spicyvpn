@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ss_plugin_label">SIP002 প্লাগইন (ঐচ্ছিক)</string>
+    <string name="ss_uot_label">TCP দিয়ে UDP</string>
+    <string name="ss_mux_label">মাল্টিপ্লেক্সিং</string>
+    <string name="ss_plugin_invalid">প্লাগইন বা পরিবহন পদ্ধতির এই সমন্বয় সমর্থিত নয়</string>
+</resources>

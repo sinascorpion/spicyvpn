@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ss_plugin_label">إضافة SIP002 (اختيارية)</string>
+    <string name="ss_uot_label">UDP عبر TCP</string>
+    <string name="ss_mux_label">تعدد الإرسال</string>
+    <string name="ss_plugin_invalid">الإضافة أو مجموعة طرق النقل غير مدعومة</string>
+</resources>

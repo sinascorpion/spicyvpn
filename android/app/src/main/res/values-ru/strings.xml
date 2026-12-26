@@ -488,4 +488,6 @@
     <string name="custom_organize">Упорядочить конфигурацию</string>
     <string name="custom_timeout">Время истекло</string>
     <string name="custom_tap_test">Нажмите для проверки</string>
+    <string name="firefox_accounts_hint">Добавьте аккаунты Firefox и задайте их приоритет на локальной панели (автоматический fallback). Нет аккаунта? Регистрация:</string>
+    <string name="firefox_add_config">Добавить конфигурацию</string>
 </resources>

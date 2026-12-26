@@ -23,6 +23,17 @@ class TorTunnelRunner(private val service: Service) {
                 .filter { it.startsWith("$mode ") }.take(8)
         }
         val bridgeConfig = TorBridgeConfig.build(mode, bridges, File(service.applicationInfo.nativeLibraryDir), upstreamPort != null)
+        val country = com.v2ray.ang.handler.MmkvManager.decodeSettingsString("pref_tor_exit_country").orEmpty()
+        val exitConfig = if (country.matches(Regex("[A-Za-z]{2}"))) {
+            val databases = listOf("geoip" to "GeoIPFile", "geoip6" to "GeoIPv6File").joinToString("\n") { (name, option) ->
+                val target = File(directory, name)
+                service.assets.open("tor_$name").use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+                "$option ${target.absolutePath}"
+            }
+            "$databases\nExitNodes {${country.lowercase(java.util.Locale.ROOT)}}\nStrictNodes 1"
+        } else ""
         val upstream = upstreamPort?.let {
             require(it in 1..65535)
             "Socks5Proxy 127.0.0.1:$it"
@@ -35,6 +46,7 @@ class TorTunnelRunner(private val service: Service) {
             Log notice stdout
             $upstream
             $bridgeConfig
+            $exitConfig
         """.trimIndent())
         val ready = CountDownLatch(1)
         val logFile = File(directory, "last-start.log").apply { writeText("") }

@@ -4,6 +4,7 @@ import zipfile
 import subprocess
 import sys
 from update_mihomo import fetch, ROOT
+from build_xray_compat import patch_revision
 
 
 def main():
@@ -14,7 +15,8 @@ def main():
     manifest = ROOT / "android/app/src/main/assets/core_versions.json"
     current = json.loads(manifest.read_text()) if manifest.exists() else {}
     target = ROOT / "android/app/libs/libv2ray.aar"
-    if current.get("Xray", {}).get("version") != tag + " + cipher mapping + finalMask sequences" or not target.exists():
+    if (current.get("Xray", {}).get("version") != tag + " + compatibility patches"
+            or current.get("Xray", {}).get("patchRevision") != patch_revision() or not target.exists()):
         subprocess.run([sys.executable, str(ROOT / "scripts/build_xray_compat.py"), "--tag", tag], check=True)
     with zipfile.ZipFile(target) as archive:
         if "classes.jar" not in archive.namelist():
@@ -22,7 +24,7 @@ def main():
         for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
             if not any(name.startswith(f"jni/{abi}/") for name in archive.namelist()):
                 raise RuntimeError(f"Missing Xray architecture: {abi}")
-    print(f"Verified stable Xray {tag} with cipher compatibility")
+    print(f"Verified stable Xray {tag} with shared compatibility patches")
 
 
 if __name__ == "__main__":

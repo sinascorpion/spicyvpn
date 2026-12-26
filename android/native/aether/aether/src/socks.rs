@@ -1,45 +1,81 @@
 use std::borrow::Borrow;
-
 use std::future::Future;
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-
 use std::sync::atomic::{AtomicU64, Ordering};
-
 use std::sync::Arc;
-
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-
 use tokio::sync::{mpsc, Semaphore};
 
 use crate::error::{AetherError, Result};
 
+#[derive(Debug, thiserror::Error)]
+pub enum SocksError {
+    #[error("the {kind} listener cannot use {listen}: {reason}")]
+    Bind {
+        kind: String,
+        listen: SocketAddr,
+        reason: String,
+    },
+    #[error("the client did not finish the socks5 handshake in time")]
+    HandshakeTimeout,
+    #[error("unsupported socks command")]
+    UnsupportedCommand,
+    #[error("bad socks version")]
+    BadVersion,
+    #[error("bad greeting version")]
+    BadGreeting,
+    #[error("bad atyp")]
+    BadAddressType,
+    #[error("only connect and udp associate are carried on this listener")]
+    NotCarried,
+    #[error("{0} does not exist")]
+    NoSuchName(String),
+    #[error("no A or AAAA record for {0}")]
+    NoRecord(String),
+    #[error("dns timeout")]
+    DnsTimeout,
+    #[error("dns channel closed")]
+    DnsClosed,
+    #[error("dns timeout from {0}")]
+    DnsTimeoutFrom(SocketAddr),
+    #[error("{host}:{port}: {reason}")]
+    Unreachable {
+        host: String,
+        port: u16,
+        reason: String,
+    },
+    #[error("gateway {0} did not accept a connection")]
+    GatewayNotAccepting(SocketAddr),
+    #[error("gateway {0} did not answer in time")]
+    GatewaySilent(SocketAddr),
+    #[error("gateway {0} closed the connection")]
+    GatewayClosed(SocketAddr),
+    #[error("gateway {0} sent a malformed response")]
+    GatewayMalformed(SocketAddr),
+    #[error("gateway refused {authority}:{port} ({status})")]
+    GatewayRefused {
+        authority: String,
+        port: u16,
+        status: String,
+    },
+    #[error("gateway {0} sent an oversized response head")]
+    GatewayOversized(SocketAddr),
+}
 use crate::netstack::{StackHandle, TcpSender, UdpSender};
-
 use crate::routing::{Action, Host, RuleSet};
 
-const VER: u8 = 0x05;
-
-const CMD_CONNECT: u8 = 0x01;
-
-const CMD_UDP_ASSOCIATE: u8 = 0x03;
-
-const ATYP_V4: u8 = 0x01;
-
-const ATYP_DOMAIN: u8 = 0x03;
-
-const ATYP_V6: u8 = 0x04;
-
-const REP_OK: u8 = 0x00;
-
+pub(crate) const VER: u8 = 0x05;
+pub(crate) const CMD_CONNECT: u8 = 0x01;
+pub(crate) const CMD_UDP_ASSOCIATE: u8 = 0x03;
+pub(crate) const ATYP_V4: u8 = 0x01;
+pub(crate) const ATYP_DOMAIN: u8 = 0x03;
+pub(crate) const ATYP_V6: u8 = 0x04;
+pub(crate) const REP_OK: u8 = 0x00;
 const REP_GENERAL: u8 = 0x01;
-
 const REP_NOT_ALLOWED: u8 = 0x02;
-
 const REP_NOT_SUPPORTED: u8 = 0x07;
 
 #[derive(Debug, Clone)]
@@ -80,6 +116,10 @@ static ROUTES: std::sync::OnceLock<RuleSet> = std::sync::OnceLock::new();
 
 fn routes() -> &'static RuleSet {
     ROUTES.get_or_init(RuleSet::from_env)
+}
+
+pub(crate) fn routes_given() -> bool {
+    !routes().is_empty()
 }
 
 fn host_of(target: &Target) -> Host<'_> {
@@ -136,14 +176,8 @@ pub(crate) fn proxy_connect_succeeded(head: &[u8]) -> Option<bool> {
     Some((200..300).contains(&status))
 }
 
-/// password and filters by source, and sharing the tunnel on purpose is a
-/// feature here rather than an accident -- so a warning that fired on a
-/// deliberate, password-protected share would be crying wolf at the one user
-/// who did the careful thing.
-///
-/// It still fires for a wide bind with no password, which is genuinely open.
-pub(crate) fn warn_if_world_reachable(kind: &str, listen: SocketAddr, guarded: bool) {
-    if listen.ip().is_loopback() || guarded {
+pub(crate) fn warn_if_world_reachable(kind: &str, listen: SocketAddr) {
+    if listen.ip().is_loopback() {
         return;
     }
     log::warn!(
@@ -173,10 +207,11 @@ pub fn dialable(bound: SocketAddr) -> SocketAddr {
 /// bind says.
 pub async fn bind_listener(kind: &str, listen: SocketAddr, flag: &str) -> Result<TcpListener> {
     TcpListener::bind(listen).await.map_err(|error| {
-        AetherError::Other(format!(
-            "the {kind} listener cannot use {listen}: {error}{}",
-            bind_hint(&error, flag)
-        ))
+        AetherError::from(SocksError::Bind {
+            kind: kind.to_string(),
+            listen,
+            reason: format!("{error}{}", bind_hint(&error, flag)),
+        })
     })
 }
 
@@ -199,48 +234,17 @@ fn bind_hint(error: &std::io::Error, flag: &str) -> String {
     }
 }
 
+/// Serves socks5 clients of `listener` through `stack` until it fails or is dropped. The listener may
+/// be one the caller holds beyond this serving (lent to it): it stays bound when the serving ends.
 pub async fn serve<L: Borrow<TcpListener>>(listener: L, stack: StackHandle) -> Result<()> {
     let listen = listener.borrow().local_addr()?;
-
-    let access = access();
-
-    let bind_ip = listen.ip();
-
-    log::info!(
-        "[+] socks5 server listening on {listen} ({}, {})",
-        if bind_ip.is_loopback() {
-            "this device only"
-        } else {
-            "local network"
-        },
-        if access.credentials.is_some() {
-            "password required"
-        } else {
-            "no password"
-        },
-    );
-
-    warn_if_world_reachable("socks5", listen, access.credentials.is_some());
+    log::info!("[+] socks5 server listening on {listen}");
+    warn_if_world_reachable("socks5", listen);
 
     accept_clients(listener, "socks5", client_limit(), move |sock, peer| {
         let stack = stack.clone();
-
-        let access = access.clone();
-
         async move {
-            // Before the handshake, not after it. A client from somewhere this
-
-            // listener was never meant to be reachable from is not a client
-
-            // with the wrong password, and it should not get to send one.
-
-            if !allowed_source(bind_ip, peer.ip()) {
-                log::warn!("socks5 refused {peer}: not on this device's local network");
-
-                return;
-            }
-
-            if let Err(e) = handle_client(sock, stack, bind_ip, &access).await {
+            if let Err(e) = handle_client(sock, stack).await {
                 log::debug!("socks client {peer} ended: {e}");
             }
         }
@@ -248,12 +252,48 @@ pub async fn serve<L: Borrow<TcpListener>>(listener: L, stack: StackHandle) -> R
     .await
 }
 
+pub(crate) async fn serve_own(listener: TcpListener, stack: StackHandle) -> Result<()> {
+    accept_clients(listener, "socks5", client_limit(), move |sock, peer| {
+        let stack = stack.clone();
+        async move {
+            if let Err(e) = carry_own(sock, stack).await {
+                log::debug!("aether's own socks client {peer} ended: {e}");
+            }
+        }
+    })
+    .await
+}
+
+async fn carry_own(mut sock: TcpStream, stack: StackHandle) -> Result<()> {
+    let (cmd, target, port) = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_request(&mut sock))
+        .await
+        .map_err(|_| AetherError::from(SocksError::HandshakeTimeout))??;
+    if cmd != CMD_CONNECT {
+        reply(&mut sock, REP_NOT_SUPPORTED).await?;
+        return Err(AetherError::from(SocksError::UnsupportedCommand));
+    }
+    let opened = match resolve(&stack, target).await {
+        Ok(ip) => stack.open_tcp(SocketAddr::new(ip, port)).await,
+        Err(e) => Err(e),
+    };
+    let (sender, from_stack) = match opened {
+        Ok(conn) => conn.into_split(),
+        Err(e) => {
+            let _ = reply(&mut sock, REP_GENERAL).await;
+            return Err(e);
+        }
+    };
+    reply_bound(&mut sock, "0.0.0.0:0".parse().unwrap()).await?;
+    relay_tunneled(sock, sender, from_stack, half_close_linger()).await;
+    Ok(())
+}
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const ACCEPT_WARN_EVERY: Duration = Duration::from_secs(10);
 
 fn client_limit() -> usize {
-    if let Some(limit) = std::env::var("AETHER_MAX_CLIENTS")
+    if let Some(limit) = crate::settings::var("AETHER_MAX_CLIENTS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&v| v > 0)
@@ -368,22 +408,21 @@ pub(crate) async fn until_answered(address: SocketAddr, pause: Duration, waiting
 
 /// Passes every client of `listener` on to `to`, byte for byte, until it fails or is aborted: a
 /// proxy that listens on `to`, a port of its own choosing, is reached on `listener`'s address, which
-/// the caller held before that proxy was up. A client `to` does not take is closed. The bytes are
-/// not counted here, as that proxy's own were not before it was reached this way: inside the
-/// tunnel, what it sends on goes through the core's own socks5 server, which counts it.
+/// the caller held before that proxy was up. A client `to` does not take is closed.
 pub(crate) async fn forward<L: Borrow<TcpListener>>(
     listener: L,
     kind: &'static str,
     to: SocketAddr,
+    count: Count,
 ) -> Result<()> {
-    warn_if_world_reachable(kind, listener.borrow().local_addr()?, false);
+    warn_if_world_reachable(kind, listener.borrow().local_addr()?);
     accept_clients(
         listener,
         kind,
         client_limit(),
         move |sock, peer| async move {
             match TcpStream::connect(to).await {
-                Ok(remote) => relay_uncounted(sock, remote, half_close_linger()).await,
+                Ok(remote) => relay_generic(sock, remote, half_close_linger(), count).await,
                 Err(e) => log::debug!("{kind} client {peer}: {to} did not take it: {e}"),
             }
         },
@@ -496,74 +535,45 @@ fn failed_while_queued(code: i32) -> bool {
     }
 }
 
-async fn handle_client(
-    mut sock: TcpStream,
-    stack: StackHandle,
-    bind_ip: IpAddr,
-    access: &Access,
-) -> Result<()> {
-    // Bounded, because everything before this point costs a client slot and a
-    // peer that opens connections and never finishes a handshake would hold
-    // them all.
-    let (cmd, target, port) =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, read_request(&mut sock, access))
-            .await
-            .map_err(|_| {
-                AetherError::Other("the client did not finish the socks5 handshake in time".into())
-            })??;
+async fn handle_client(mut sock: TcpStream, stack: StackHandle) -> Result<()> {
+    let (cmd, target, port) = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_request(&mut sock))
+        .await
+        .map_err(|_| AetherError::from(SocksError::HandshakeTimeout))??;
 
     match cmd {
         CMD_CONNECT => handle_connect(sock, stack, target, port).await,
-        CMD_UDP_ASSOCIATE => handle_udp_associate(sock, stack, bind_ip, target, port).await,
+        CMD_UDP_ASSOCIATE => handle_udp_associate(sock, stack, target).await,
         _ => {
             reply(&mut sock, REP_NOT_SUPPORTED).await?;
-            Err(AetherError::Other("unsupported socks command".into()))
+            Err(AetherError::from(SocksError::UnsupportedCommand))
         }
     }
 }
 
-/// Warns when a listener is reachable from off this machine and unguarded.
-///
-/// Upstream warns on the bind address alone, because upstream has nothing but
-/// the bind address: every client is accepted. This fork can require a
-async fn read_request(sock: &mut TcpStream, access: &Access) -> Result<(u8, Target, u16)> {
-    handshake(sock, access).await?;
+async fn read_request(sock: &mut TcpStream) -> Result<(u8, Target, u16)> {
+    handshake(sock).await?;
 
     let mut head = [0u8; 4];
     sock.read_exact(&mut head).await?;
     if head[0] != VER {
-        return Err(AetherError::Other("bad socks version".into()));
+        return Err(AetherError::from(SocksError::BadVersion));
     }
 
     let (target, port) = read_target(sock, head[3]).await?;
     Ok((head[1], target, port))
 }
 
-async fn handshake(sock: &mut TcpStream, access: &Access) -> Result<()> {
+async fn handshake(sock: &mut TcpStream) -> Result<()> {
     let mut prefix = [0u8; 2];
     sock.read_exact(&mut prefix).await?;
     if prefix[0] != VER {
-        return Err(AetherError::Other("bad greeting version".into()));
+        return Err(AetherError::from(SocksError::BadGreeting));
     }
     let nmethods = prefix[1] as usize;
     let mut methods = vec![0u8; nmethods];
     sock.read_exact(&mut methods).await?;
-
-    let Some(credentials) = access.credentials.as_ref() else {
-        sock.write_all(&[VER, AUTH_NONE]).await?;
-        return Ok(());
-    };
-
-    if !methods.contains(&AUTH_USERPASS) {
-        // Answered rather than dropped: a client that only offered "none" gets
-        // to say so in its own error instead of reporting a dead port.
-        sock.write_all(&[VER, AUTH_UNACCEPTABLE]).await?;
-        return Err(AetherError::Other(
-            "client offered no password method".into(),
-        ));
-    }
-    sock.write_all(&[VER, AUTH_USERPASS]).await?;
-    authenticate(sock, credentials).await
+    sock.write_all(&[VER, 0x00]).await?;
+    Ok(())
 }
 
 async fn read_target(sock: &mut TcpStream, atyp: u8) -> Result<(Target, u16)> {
@@ -585,7 +595,7 @@ async fn read_target(sock: &mut TcpStream, atyp: u8) -> Result<(Target, u16)> {
             sock.read_exact(&mut name).await?;
             Target::Domain(String::from_utf8_lossy(&name).to_string())
         }
-        _ => return Err(AetherError::Other("bad atyp".into())),
+        _ => return Err(AetherError::from(SocksError::BadAddressType)),
     };
 
     let mut port = [0u8; 2];
@@ -597,6 +607,12 @@ async fn reply(sock: &mut TcpStream, code: u8) -> Result<()> {
     sock.write_all(&[VER, code, 0x00, ATYP_V4, 0, 0, 0, 0, 0, 0])
         .await?;
     Ok(())
+}
+
+async fn refuse(sock: &mut TcpStream, replied: bool, code: u8) {
+    if !replied {
+        let _ = reply(sock, code).await;
+    }
 }
 
 async fn reply_bound(sock: &mut TcpStream, bound: SocketAddr) -> Result<()> {
@@ -643,12 +659,10 @@ async fn resolve_preferring_v4(
 ) -> Result<IpAddr> {
     match dns_exchange(sender, from_stack, name, QTYPE_A).await? {
         DnsAnswer::Found(ip) => Ok(ip),
-        DnsAnswer::NoSuchName => Err(AetherError::Other(format!("{name} does not exist"))),
+        DnsAnswer::NoSuchName => Err(AetherError::from(SocksError::NoSuchName(name.to_string()))),
         DnsAnswer::NoRecord => match dns_exchange(sender, from_stack, name, QTYPE_AAAA).await? {
             DnsAnswer::Found(ip) => Ok(ip),
-            _ => Err(AetherError::Other(format!(
-                "no A or AAAA record for {name}"
-            ))),
+            _ => Err(AetherError::from(SocksError::NoRecord(name.to_string()))),
         },
     }
 }
@@ -660,7 +674,7 @@ enum DnsAnswer {
 }
 
 pub(crate) fn resolver_addresses() -> Vec<SocketAddr> {
-    let configured = std::env::var("AETHER_DNS").unwrap_or_default();
+    let configured = crate::settings::var("AETHER_DNS").unwrap_or_default();
     let mut servers: Vec<SocketAddr> = Vec::new();
 
     for token in configured.split([',', ' ', ';']) {
@@ -694,10 +708,10 @@ async fn dns_exchange(
     name: &str,
     qtype: u16,
 ) -> Result<DnsAnswer> {
-    let mut last = AetherError::Other("dns timeout".into());
+    let mut last = AetherError::from(SocksError::DnsTimeout);
 
     for server in resolver_addresses() {
-        let (query, id) = build_dns_query(name, qtype);
+        let (query, id) = crate::dns::build_query(name, qtype);
         if let Err(error) = sender.send_to(server, query).await {
             last = error;
             continue;
@@ -708,9 +722,9 @@ async fn dns_exchange(
         loop {
             let resp = match tokio::time::timeout_at(deadline, from_stack.recv()).await {
                 Ok(Some(resp)) => resp,
-                Ok(None) => return Err(AetherError::Other("dns channel closed".into())),
+                Ok(None) => return Err(AetherError::from(SocksError::DnsClosed)),
                 Err(_) => {
-                    last = AetherError::Other(format!("dns timeout from {server}"));
+                    last = AetherError::from(SocksError::DnsTimeoutFrom(server));
                     break;
                 }
             };
@@ -732,30 +746,11 @@ async fn dns_exchange(
 }
 
 const QTYPE_A: u16 = 1;
-
 const QTYPE_AAAA: u16 = 28;
-
 const RCODE_NXDOMAIN: u8 = 3;
 
 fn dns_rcode(resp: &[u8]) -> Option<u8> {
     resp.get(3).map(|flags| flags & 0x0f)
-}
-
-fn build_dns_query(name: &str, qtype: u16) -> (Vec<u8>, u16) {
-    let mut q = Vec::with_capacity(32 + name.len());
-    let id: u16 = rand::random();
-    q.extend_from_slice(&id.to_be_bytes());
-    q.extend_from_slice(&[0x01, 0x00]);
-    q.extend_from_slice(&[0x00, 0x01]);
-    q.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-    for label in name.split('.') {
-        q.push(label.len() as u8);
-        q.extend_from_slice(label.as_bytes());
-    }
-    q.push(0x00);
-    q.extend_from_slice(&qtype.to_be_bytes());
-    q.extend_from_slice(&[0x00, 0x01]);
-    (q, id)
 }
 
 pub(crate) fn dns_response_matches(
@@ -878,13 +873,13 @@ fn decide_route(set: &RuleSet, target: &Target, sniffed: Option<&str>, port: u16
 
 fn sniff_enabled() -> bool {
     !matches!(
-        std::env::var("AETHER_ROUTE_SNIFF").as_deref(),
+        crate::settings::var("AETHER_ROUTE_SNIFF").as_deref(),
         Ok("0") | Ok("off") | Ok("false")
     )
 }
 
 fn sniff_window() -> Duration {
-    let ms = std::env::var("AETHER_ROUTE_SNIFF_MS")
+    let ms = crate::settings::var("AETHER_ROUTE_SNIFF_MS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|&value| value > 0)
@@ -905,12 +900,13 @@ async fn read_sniff_head(sock: &mut TcpStream) -> Option<Vec<u8>> {
     }
 }
 
-async fn handle_connect(
-    mut sock: TcpStream,
-    stack: StackHandle,
-    target: Target,
-    port: u16,
-) -> Result<()> {
+struct Admitted {
+    sock: TcpStream,
+    head: Vec<u8>,
+    replied: bool,
+}
+
+async fn admit(mut sock: TcpStream, target: &Target, port: u16) -> Result<Option<Admitted>> {
     let mut head = Vec::new();
     let mut replied = false;
     let mut named: Option<String> = None;
@@ -921,7 +917,7 @@ async fn handle_connect(
 
         head = match read_sniff_head(&mut sock).await {
             Some(bytes) => bytes,
-            None => return Ok(()),
+            None => return Ok(None),
         };
 
         if head.is_empty() {
@@ -934,20 +930,43 @@ async fn handle_connect(
         }
     }
 
-    match decide_route(routes(), &target, named.as_deref(), port) {
+    match decide_route(routes(), target, named.as_deref(), port) {
         Action::Block => {
             log::debug!("[route] block tcp {target}:{port}");
             if !replied {
                 let _ = reply(&mut sock, REP_NOT_ALLOWED).await;
             }
-            return Ok(());
+            return Ok(None);
         }
         Action::Direct => {
             log::debug!("[route] direct tcp {target}:{port}");
-            return handle_direct(sock, target, port, head, replied).await;
+            handle_direct(sock, target.clone(), port, head, replied).await?;
+            return Ok(None);
         }
         Action::Proxy => {}
     }
+
+    Ok(Some(Admitted {
+        sock,
+        head,
+        replied,
+    }))
+}
+
+async fn handle_connect(
+    sock: TcpStream,
+    stack: StackHandle,
+    target: Target,
+    port: u16,
+) -> Result<()> {
+    let Some(Admitted {
+        mut sock,
+        head,
+        replied,
+    }) = admit(sock, &target, port).await?
+    else {
+        return Ok(());
+    };
 
     let via_gateway = gateway_proxy().filter(|_| should_use_gateway(port));
 
@@ -959,12 +978,16 @@ async fn handle_connect(
             };
             match open_through_gateway(&stack, proxy, &authority, port).await {
                 Ok(conn) => conn,
+                Err(refused @ AetherError::Socks(SocksError::GatewayRefused { .. })) => {
+                    refuse(&mut sock, replied, REP_NOT_ALLOWED).await;
+                    return Err(refused);
+                }
                 Err(e) => {
                     retire_gateway(&e.to_string());
                     let ip = match resolve(&stack, target).await {
                         Ok(ip) => ip,
                         Err(e) => {
-                            let _ = reply(&mut sock, REP_GENERAL).await;
+                            refuse(&mut sock, replied, REP_GENERAL).await;
                             return Err(e);
                         }
                     };
@@ -975,7 +998,7 @@ async fn handle_connect(
                             (sender, from_stack, Vec::new())
                         }
                         Err(e) => {
-                            let _ = reply(&mut sock, REP_GENERAL).await;
+                            refuse(&mut sock, replied, REP_GENERAL).await;
                             return Err(e);
                         }
                     }
@@ -986,7 +1009,7 @@ async fn handle_connect(
             let ip = match resolve(&stack, target).await {
                 Ok(ip) => ip,
                 Err(e) => {
-                    let _ = reply(&mut sock, REP_GENERAL).await;
+                    refuse(&mut sock, replied, REP_GENERAL).await;
                     return Err(e);
                 }
             };
@@ -998,7 +1021,7 @@ async fn handle_connect(
                     (sender, from_stack, Vec::new())
                 }
                 Err(e) => {
-                    let _ = reply(&mut sock, REP_GENERAL).await;
+                    refuse(&mut sock, replied, REP_GENERAL).await;
                     return Err(e);
                 }
             }
@@ -1026,6 +1049,8 @@ async fn handle_connect(
 pub(crate) async fn serve_connector<F, Fut, S>(
     listener: TcpListener,
     kind: &'static str,
+    rules: bool,
+    count: Count,
     connect: F,
 ) -> Result<()>
 where
@@ -1033,14 +1058,14 @@ where
     Fut: Future<Output = std::io::Result<S>> + Send + 'static,
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let listen = listener.borrow().local_addr()?;
+    let listen = listener.local_addr()?;
     log::info!("[+] {kind} listening on {listen}");
-    warn_if_world_reachable(kind, listen, false);
+    warn_if_world_reachable(kind, listen);
 
     accept_clients(listener, kind, client_limit(), move |sock, peer| {
         let connect = connect.clone();
         async move {
-            if let Err(e) = serve_one_through(sock, connect).await {
+            if let Err(e) = serve_one_through(sock, rules, count, connect).await {
                 log::debug!("{kind} client {peer} ended: {e}");
             }
         }
@@ -1048,33 +1073,47 @@ where
     .await
 }
 
-async fn serve_one_through<F, Fut, S>(mut sock: TcpStream, connect: F) -> Result<()>
+async fn serve_one_through<F, Fut, S>(
+    mut sock: TcpStream,
+    rules: bool,
+    count: Count,
+    connect: F,
+) -> Result<()>
 where
     F: Fn(String, u16) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = std::io::Result<S>> + Send + 'static,
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    // No password on this one: it is not a listener the user shares, it is how
-    // one part of the engine reaches another.
-    let (cmd, target, port) = tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        read_request(&mut sock, &Access::default()),
-    )
-    .await
-    .map_err(|_| {
-        AetherError::Other("the client did not finish the socks5 handshake in time".into())
-    })??;
+    let (cmd, target, port) = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_request(&mut sock))
+        .await
+        .map_err(|_| AetherError::from(SocksError::HandshakeTimeout))??;
 
     if cmd == CMD_UDP_ASSOCIATE {
-        return handle_udp_over_connector(sock, connect, target).await;
+        return handle_udp_over_connector(sock, rules, connect, target).await;
     }
 
     if cmd != CMD_CONNECT {
         let _ = reply(&mut sock, REP_NOT_SUPPORTED).await;
-        return Err(AetherError::Other(
-            "only connect and udp associate are carried on this listener".into(),
-        ));
+        return Err(AetherError::from(SocksError::NotCarried));
     }
+
+    let admitted = if rules {
+        admit(sock, &target, port).await?
+    } else {
+        Some(Admitted {
+            sock,
+            head: Vec::new(),
+            replied: false,
+        })
+    };
+    let Some(Admitted {
+        mut sock,
+        head,
+        replied,
+    }) = admitted
+    else {
+        return Ok(());
+    };
 
     let host = match &target {
         Target::Domain(name) => name.clone(),
@@ -1082,22 +1121,30 @@ where
     };
 
     match connect(host.clone(), port).await {
-        Ok(remote) => {
-            reply_bound(&mut sock, "0.0.0.0:0".parse().unwrap()).await?;
-            relay_generic(sock, remote, half_close_linger()).await;
+        Ok(mut remote) => {
+            if !replied {
+                reply_bound(&mut sock, "0.0.0.0:0".parse().unwrap()).await?;
+            }
+            if !head.is_empty() {
+                remote.write_all(&head).await?;
+                remote.flush().await?;
+            }
+            relay_generic(sock, remote, half_close_linger(), count).await;
             Ok(())
         }
         Err(error) => {
-            let _ = reply(&mut sock, REP_GENERAL).await;
-            Err(AetherError::Other(format!("{host}:{port}: {error}")))
+            refuse(&mut sock, replied, REP_GENERAL).await;
+            Err(AetherError::from(SocksError::Unreachable {
+                host: host.to_string(),
+                port,
+                reason: error.to_string(),
+            }))
         }
     }
 }
 
 const DNS_PORT: u16 = 53;
-
 const DNS_OVER_TCP_TIMEOUT: Duration = Duration::from_secs(20);
-
 const DNS_MAX_IN_FLIGHT: usize = 32;
 
 async fn dns_over_stream<S>(mut stream: S, query: Vec<u8>) -> std::io::Result<Vec<u8>>
@@ -1123,6 +1170,7 @@ where
 
 async fn handle_udp_over_connector<F, Fut, S>(
     mut sock: TcpStream,
+    rules: bool,
     connect: F,
     requested: Target,
 ) -> Result<()>
@@ -1133,12 +1181,12 @@ where
 {
     let control_peer = sock.peer_addr()?;
     let expected_ip = expected_udp_source(control_peer, &requested);
-    let bind_ip = sock.local_addr()?.ip();
 
-    let relay = UdpSocket::bind(SocketAddr::new(bind_ip, 0)).await?;
+    let relay = UdpSocket::bind(udp_relay_address(&sock)?).await?;
     let relay_addr = relay.local_addr()?;
     reply_bound(&mut sock, relay_addr).await?;
 
+    let direct_relay = crate::egress::udp_bind("0.0.0.0:0".parse().expect("a wildcard address"))?;
     let (answers_tx, mut answers_rx) = mpsc::channel::<(SocketAddr, Vec<u8>)>(64);
     let in_flight = Arc::new(Semaphore::new(DNS_MAX_IN_FLIGHT));
 
@@ -1146,6 +1194,7 @@ where
     let mut refused: u64 = 0;
     let mut dropped_udp: u64 = 0;
     let mut cbuf = vec![0u8; 65535];
+    let mut dbuf = vec![0u8; 65535];
     let mut ctrl = [0u8; 256];
 
     loop {
@@ -1170,6 +1219,23 @@ where
                 let Some((dst, (dst_port, payload))) = parse_udp_request(&cbuf[..n]) else {
                     continue;
                 };
+
+                let action = if rules {
+                    routes().decide(host_of(&dst), dst_port)
+                } else {
+                    Action::Proxy
+                };
+                match action {
+                    Action::Block => {
+                        log::debug!("[route] block udp {dst}:{dst_port}");
+                        continue;
+                    }
+                    Action::Direct => {
+                        send_udp_direct(&direct_relay, &dst, dst_port, &payload, control_peer.ip()).await;
+                        continue;
+                    }
+                    Action::Proxy => {}
+                }
 
                 if dst_port != DNS_PORT {
                     dropped_udp += 1;
@@ -1224,6 +1290,14 @@ where
                 }
             }
 
+            r = direct_relay.recv_from(&mut dbuf) => {
+                let Ok((n, from)) = r else { continue };
+                if let Some(c) = client {
+                    let pkt = build_udp_reply(from, &dbuf[..n]);
+                    let _ = relay.send_to(&pkt, c).await;
+                }
+            }
+
             r = sock.read(&mut ctrl) => {
                 match r { Ok(0) | Err(_) => break, Ok(_) => {} }
             }
@@ -1233,7 +1307,7 @@ where
     Ok(())
 }
 
-pub(crate) async fn relay_generic<A, B>(client: A, remote: B, linger: Duration)
+pub(crate) async fn relay_generic<A, B>(client: A, remote: B, linger: Duration, count: Count)
 where
     A: AsyncRead + AsyncWrite + Send + Unpin,
     B: AsyncRead + AsyncWrite + Send + Unpin,
@@ -1241,14 +1315,18 @@ where
     let (mut client_rd, mut client_wr) = tokio::io::split(client);
     let (mut remote_rd, mut remote_wr) = tokio::io::split(remote);
     let activity = Activity::new();
+    let (up, down) = match count {
+        Count::Here => (Way::Up, Way::Down),
+        Count::FurtherOn => (Way::Uncounted, Way::Uncounted),
+    };
 
     let upload = async {
-        let _ = pump(&mut client_rd, &mut remote_wr, &activity, Way::Up).await;
+        let _ = pump(&mut client_rd, &mut remote_wr, &activity, up).await;
         let _ = remote_wr.shutdown().await;
     };
 
     let download = async {
-        if pump(&mut remote_rd, &mut client_wr, &activity, Way::Down)
+        if pump(&mut remote_rd, &mut client_wr, &activity, down)
             .await
             .is_ok()
         {
@@ -1262,7 +1340,7 @@ where
 const RELAY_CHUNK: usize = 16384;
 
 pub(crate) fn half_close_linger() -> Duration {
-    let secs = std::env::var("AETHER_HALF_CLOSE_SECS")
+    let secs = crate::settings::var("AETHER_HALF_CLOSE_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -1361,27 +1439,17 @@ pub(crate) async fn relay_tunneled(
 }
 
 async fn relay_direct(client: TcpStream, remote: TcpStream, linger: Duration) {
-    relay_tcp(client, remote, linger, Way::Up, Way::Down).await;
-}
-
-/// Relays as [`relay_direct`] does, without adding the bytes to the traffic totals, for bytes the
-/// core counts further on.
-async fn relay_uncounted(client: TcpStream, remote: TcpStream, linger: Duration) {
-    relay_tcp(client, remote, linger, Way::Uncounted, Way::Uncounted).await;
-}
-
-async fn relay_tcp(client: TcpStream, remote: TcpStream, linger: Duration, up: Way, down: Way) {
     let (mut client_rd, mut client_wr) = client.into_split();
     let (mut remote_rd, mut remote_wr) = remote.into_split();
     let activity = Activity::new();
 
     let upload = async {
-        let _ = pump(&mut client_rd, &mut remote_wr, &activity, up).await;
+        let _ = pump(&mut client_rd, &mut remote_wr, &activity, Way::Up).await;
         let _ = remote_wr.shutdown().await;
     };
 
     let download = async {
-        if pump(&mut remote_rd, &mut client_wr, &activity, down)
+        if pump(&mut remote_rd, &mut client_wr, &activity, Way::Down)
             .await
             .is_ok()
         {
@@ -1390,6 +1458,12 @@ async fn relay_tcp(client: TcpStream, remote: TcpStream, linger: Duration, up: W
     };
 
     relay_halves(upload, download, &activity, linger).await;
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Count {
+    Here,
+    FurtherOn,
 }
 
 /// The traffic total that the bytes a pump moves count toward.
@@ -1431,6 +1505,15 @@ fn normalize_ip(ip: IpAddr) -> IpAddr {
         },
         other => other,
     }
+}
+
+fn udp_relay_address(sock: &TcpStream) -> std::io::Result<SocketAddr> {
+    let mut reached = sock.local_addr()?;
+    if let IpAddr::V4(v4) = normalize_ip(reached.ip()) {
+        reached = SocketAddr::new(v4.into(), 0);
+    }
+    reached.set_port(0);
+    Ok(reached)
 }
 
 fn expected_udp_source(control_peer: SocketAddr, requested: &Target) -> IpAddr {
@@ -1538,7 +1621,6 @@ async fn connect_direct(host: &str, port: u16, client: IpAddr) -> std::io::Resul
 }
 
 const GATEWAY_HEAD_LIMIT: usize = 8192;
-
 const GATEWAY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 type GatewayChannel = (TcpSender, mpsc::Receiver<Vec<u8>>, Vec<u8>);
@@ -1558,9 +1640,7 @@ async fn open_through_gateway(
 ) -> Result<GatewayChannel> {
     let conn = tokio::time::timeout(GATEWAY_PROBE_TIMEOUT, stack.open_tcp(proxy))
         .await
-        .map_err(|_| {
-            AetherError::Other(format!("gateway {proxy} did not accept a connection"))
-        })??;
+        .map_err(|_| AetherError::from(SocksError::GatewayNotAccepting(proxy)))??;
     let (sender, mut from_stack) = conn.into_split();
 
     sender.send(build_proxy_connect(authority, port)).await?;
@@ -1569,15 +1649,14 @@ async fn open_through_gateway(
     loop {
         let chunk = tokio::time::timeout(GATEWAY_PROBE_TIMEOUT, from_stack.recv())
             .await
-            .map_err(|_| AetherError::Other(format!("gateway {proxy} did not answer in time")))?
-            .ok_or_else(|| AetherError::Other(format!("gateway {proxy} closed the connection")))?;
+            .map_err(|_| AetherError::from(SocksError::GatewaySilent(proxy)))?
+            .ok_or_else(|| AetherError::from(SocksError::GatewayClosed(proxy)))?;
 
         head.extend_from_slice(&chunk);
 
         if let Some(at) = find_head_end(&head) {
-            let accepted = proxy_connect_succeeded(&head).ok_or_else(|| {
-                AetherError::Other(format!("gateway {proxy} sent a malformed response"))
-            })?;
+            let accepted = proxy_connect_succeeded(&head)
+                .ok_or_else(|| AetherError::from(SocksError::GatewayMalformed(proxy)))?;
 
             if !accepted {
                 let status = String::from_utf8_lossy(&head[..at])
@@ -1587,9 +1666,11 @@ async fn open_through_gateway(
                     .trim()
                     .to_string();
                 sender.close().await;
-                return Err(AetherError::Other(format!(
-                    "gateway refused {authority}:{port} ({status})"
-                )));
+                return Err(AetherError::from(SocksError::GatewayRefused {
+                    authority: authority.to_string(),
+                    port,
+                    status: status.to_string(),
+                }));
             }
 
             return Ok((sender, from_stack, head[at..].to_vec()));
@@ -1597,9 +1678,7 @@ async fn open_through_gateway(
 
         if head.len() > GATEWAY_HEAD_LIMIT {
             sender.close().await;
-            return Err(AetherError::Other(format!(
-                "gateway {proxy} sent an oversized response head"
-            )));
+            return Err(AetherError::from(SocksError::GatewayOversized(proxy)));
         }
     }
 }
@@ -1607,14 +1686,12 @@ async fn open_through_gateway(
 async fn handle_udp_associate(
     mut sock: TcpStream,
     stack: StackHandle,
-    bind_ip: IpAddr,
     requested: Target,
-    _requested_port: u16,
 ) -> Result<()> {
     let control_peer = sock.peer_addr()?;
     let expected_ip = expected_udp_source(control_peer, &requested);
 
-    let relay = UdpSocket::bind(SocketAddr::new(bind_ip, 0)).await?;
+    let relay = UdpSocket::bind(udp_relay_address(&sock)?).await?;
     let relay_addr = relay.local_addr()?;
     reply_bound(&mut sock, relay_addr).await?;
 
@@ -1656,27 +1733,7 @@ async fn handle_udp_associate(
                             continue;
                         }
                         Action::Direct => {
-                            let outside = match &dst {
-                                Target::Ip(ip) => Some(SocketAddr::new(*ip, dst_port)),
-                                Target::Domain(name) => {
-                                    tokio::net::lookup_host((name.as_str(), dst_port))
-                                        .await
-                                        .ok()
-                                        .and_then(|mut found| found.next())
-                                }
-                            };
-                            match outside {
-                                Some(addr) if !direct_target_allowed(control_peer.ip(), addr.ip()) => {
-                                    log::debug!(
-                                        "[route] direct udp to {addr} refused: only local clients may reach this machine's loopback"
-                                    );
-                                }
-                                Some(addr) => {
-                                    log::trace!("[route] direct udp {dst}:{dst_port}");
-                                    let _ = direct_relay.send_to(&payload.1, addr).await;
-                                }
-                                None => log::debug!("[route] direct udp {dst} did not resolve"),
-                            }
+                            send_udp_direct(&direct_relay, &dst, dst_port, &payload.1, control_peer.ip()).await;
                             continue;
                         }
                         Action::Proxy => {}
@@ -1719,6 +1776,32 @@ async fn handle_udp_associate(
 
     sender.close().await;
     Ok(())
+}
+
+async fn send_udp_direct(
+    direct: &UdpSocket,
+    dst: &Target,
+    port: u16,
+    payload: &[u8],
+    client: IpAddr,
+) {
+    let outside = match dst {
+        Target::Ip(ip) => Some(SocketAddr::new(*ip, port)),
+        Target::Domain(name) => tokio::net::lookup_host((name.as_str(), port))
+            .await
+            .ok()
+            .and_then(|mut found| found.next()),
+    };
+    match outside {
+        Some(addr) if !direct_target_allowed(client, addr.ip()) => log::debug!(
+            "[route] direct udp to {addr} refused: only local clients may reach this machine's loopback"
+        ),
+        Some(addr) => {
+            log::trace!("[route] direct udp {dst}:{port}");
+            let _ = direct.send_to(payload, addr).await;
+        }
+        None => log::debug!("[route] direct udp {dst} did not resolve"),
+    }
 }
 
 fn parse_udp_request(buf: &[u8]) -> Option<(Target, (u16, Vec<u8>))> {
@@ -2083,7 +2166,7 @@ mod relay_tests {
         });
         let held = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = held.local_addr().unwrap();
-        let forwarder = tokio::spawn(forward(held, "test", to));
+        let forwarder = tokio::spawn(forward(held, "test", to, Count::FurtherOn));
 
         let mut client = TcpStream::connect(address).await.unwrap();
         client.write_all(b"hello").await.unwrap();
@@ -2198,84 +2281,6 @@ mod accept_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn creds() -> Credentials {
-        Credentials {
-            username: "phone".into(),
-            password: "correct horse".into(),
-        }
-    }
-
-    #[test]
-    fn a_loopback_listener_answers_this_device_and_nothing_else_can_reach_it() {
-        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
-
-        // Not a policy decision: nothing off this device can route to it, so
-        // filtering here would only reject the local clients it exists for.
-        assert!(allowed_source(loopback, "127.0.0.1".parse().unwrap()));
-    }
-
-    #[test]
-    fn a_shared_listener_answers_the_local_network_only() {
-        let shared: IpAddr = "0.0.0.0".parse().unwrap();
-
-        for peer in ["192.168.1.20", "10.0.0.5", "172.16.4.9", "169.254.7.7"] {
-            assert!(
-                allowed_source(shared, peer.parse().unwrap()),
-                "{peer} is on a local network"
-            );
-        }
-
-        // The phone holds a routable address on mobile data, so binding to
-        // every interface exposes the proxy to more than the Wi-Fi it was
-        // shared with. This is the check that keeps that from happening.
-        for peer in ["8.8.8.8", "203.0.113.9", "172.32.0.1"] {
-            assert!(
-                !allowed_source(shared, peer.parse().unwrap()),
-                "{peer} is not on a local network"
-            );
-        }
-    }
-
-    #[test]
-    fn ipv6_local_ranges_are_recognised_including_mapped_v4() {
-        assert!(is_local_network("::1".parse().unwrap()));
-        assert!(is_local_network("fd00::1".parse().unwrap()));
-        assert!(is_local_network("fe80::1".parse().unwrap()));
-        assert!(is_local_network("::ffff:192.168.1.5".parse().unwrap()));
-
-        assert!(!is_local_network("2606:4700::1111".parse().unwrap()));
-        assert!(!is_local_network("::ffff:8.8.8.8".parse().unwrap()));
-    }
-
-    #[test]
-    fn credentials_accept_only_the_exact_pair() {
-        let creds = creds();
-
-        assert!(creds.matches(b"phone", b"correct horse"));
-        assert!(!creds.matches(b"phone", b"correct horsey"));
-        assert!(!creds.matches(b"phone", b"correct hors"));
-        assert!(!creds.matches(b"Phone", b"correct horse"));
-        assert!(!creds.matches(b"", b""));
-    }
-
-    #[test]
-    fn comparing_reads_every_byte_of_an_equal_length_guess() {
-        // A comparison that stopped at the first wrong byte would tell a
-        // client on the LAN how much of the password it had right, one
-        // measurable round trip at a time.
-        assert!(!constant_time_eq(b"aaaaaaaa", b"baaaaaaa"));
-        assert!(!constant_time_eq(b"aaaaaaaa", b"aaaaaaab"));
-        assert!(constant_time_eq(b"aaaaaaaa", b"aaaaaaaa"));
-        assert!(!constant_time_eq(b"short", b"longer input"));
-    }
-
-    #[test]
-    fn access_defaults_to_demanding_nothing() {
-        // What every existing caller got before there was a choice: the
-        // loopback listener has no password and must keep working without one.
-        assert!(Access::default().credentials.is_none());
-    }
 
     fn parse_resolvers(raw: &str) -> Vec<SocketAddr> {
         let mut servers: Vec<SocketAddr> = Vec::new();
@@ -2479,9 +2484,36 @@ mod tests {
     }
 
     #[test]
-    fn build_dns_query_reports_the_id_it_wrote() {
-        let (query, id) = build_dns_query("example.com", QTYPE_A);
-        assert_eq!(u16::from_be_bytes([query[0], query[1]]), id);
+    fn socks_errors_read_as_they_did_before_they_had_a_type() {
+        let detail = |error: SocksError| AetherError::from(error).detail();
+        let proxy: SocketAddr = "10.0.0.1:443".parse().expect("an address");
+        assert_eq!(
+            detail(SocksError::GatewaySilent(proxy)),
+            "gateway 10.0.0.1:443 did not answer in time"
+        );
+        assert_eq!(
+            detail(SocksError::GatewayRefused {
+                authority: "example.com".into(),
+                port: 443,
+                status: "HTTP/1.1 403 Forbidden".into(),
+            }),
+            "gateway refused example.com:443 (HTTP/1.1 403 Forbidden)"
+        );
+        assert_eq!(
+            detail(SocksError::NoRecord("example.com".into())),
+            "no A or AAAA record for example.com"
+        );
+        assert_eq!(detail(SocksError::BadAddressType), "bad atyp");
+    }
+
+    #[test]
+    fn a_name_ending_in_a_dot_asks_the_same_question_as_without_it() {
+        let (dotted, _) = crate::dns::build_query("example.com.", QTYPE_A);
+        let (plain, _) = crate::dns::build_query("example.com", QTYPE_A);
+        assert_eq!(dotted[2..], plain[2..]);
+
+        let msg = reply(0x4242, "example.com", QTYPE_A, true);
+        assert!(dns_response_matches(&msg, 0x4242, "example.com.", QTYPE_A));
     }
 
     #[test]
@@ -2725,11 +2757,7 @@ const HTTP_HEAD_LIMIT: usize = 16 * 1024;
 pub async fn serve_http<L: Borrow<TcpListener>>(listener: L, stack: StackHandle) -> Result<()> {
     let listen = listener.borrow().local_addr()?;
     log::info!("[+] http proxy listening on {listen}");
-    // Never guarded, unlike socks5 above: the http proxy checks neither a
-    // password nor the source address. Android never starts it -- it is gated
-    // behind AETHER_HTTP_PROXY, which the bridge does not set -- so this warns
-    // for the desktop builds that can.
-    warn_if_world_reachable("http proxy", listen, false);
+    warn_if_world_reachable("http proxy", listen);
 
     accept_clients(listener, "http proxy", client_limit(), move |sock, peer| {
         let stack = stack.clone();
@@ -2745,6 +2773,7 @@ pub async fn serve_http<L: Borrow<TcpListener>>(listener: L, stack: StackHandle)
 pub(crate) async fn serve_http_connector<F, Fut, S>(
     listener: TcpListener,
     kind: &'static str,
+    count: Count,
     connect: F,
 ) -> Result<()>
 where
@@ -2752,14 +2781,14 @@ where
     Fut: Future<Output = std::io::Result<S>> + Send + 'static,
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let listen = listener.borrow().local_addr()?;
+    let listen = listener.local_addr()?;
     log::info!("[+] {kind} listening on {listen}");
-    warn_if_world_reachable(kind, listen, false);
+    warn_if_world_reachable(kind, listen);
 
     accept_clients(listener, kind, client_limit(), move |sock, peer| {
         let connect = connect.clone();
         async move {
-            if let Err(e) = handle_http_through(sock, connect).await {
+            if let Err(e) = handle_http_through(sock, count, connect).await {
                 log::debug!("{kind} client {peer} ended: {e}");
             }
         }
@@ -2767,7 +2796,7 @@ where
     .await
 }
 
-async fn handle_http_through<F, Fut, S>(mut sock: TcpStream, connect: F) -> Result<()>
+async fn handle_http_through<F, Fut, S>(mut sock: TcpStream, count: Count, connect: F) -> Result<()>
 where
     F: Fn(String, u16) -> Fut,
     Fut: Future<Output = std::io::Result<S>>,
@@ -2830,8 +2859,9 @@ where
 
     match &request.rewritten {
         Some(line) => {
-            let rest = text.split_once("\r\n").map(|(_, tail)| tail).unwrap_or("");
-            remote.write_all(format!("{line}{rest}").as_bytes()).await?;
+            remote
+                .write_all(forwarded_head(line, &text).as_bytes())
+                .await?;
         }
         None => {
             sock.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -2844,7 +2874,7 @@ where
     }
     remote.flush().await?;
 
-    relay_generic(sock, remote, half_close_linger()).await;
+    relay_generic(sock, remote, half_close_linger(), count).await;
     Ok(())
 }
 
@@ -2918,6 +2948,43 @@ pub fn parse_request_line(line: &str) -> Option<HttpRequestLine> {
     })
 }
 
+fn forwarded_head(line: &str, head: &str) -> String {
+    let rest = head.split_once("\r\n").map(|(_, tail)| tail).unwrap_or("");
+    let fields: Vec<&str> = rest
+        .split("\r\n")
+        .filter(|field| !field.is_empty())
+        .collect();
+    let field_name = |field: &str| {
+        field
+            .split_once(':')
+            .map(|(name, _)| name.trim().to_string())
+    };
+    let upgrades = fields.iter().any(|field| {
+        field.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("connection")
+                && value.to_ascii_lowercase().contains("upgrade")
+        })
+    });
+    if upgrades {
+        return format!("{line}{rest}");
+    }
+
+    let mut out = String::from(line);
+    for field in fields {
+        let hop = field_name(field).is_some_and(|name| {
+            ["connection", "proxy-connection", "keep-alive"]
+                .iter()
+                .any(|hop| name.eq_ignore_ascii_case(hop))
+        });
+        if !hop {
+            out.push_str(field);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    out
+}
+
 async fn read_head(sock: &mut TcpStream) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
@@ -2954,6 +3021,9 @@ async fn open_tunneled(stack: &StackHandle, target: Target, port: u16) -> Result
         };
         match open_through_gateway(stack, proxy, &authority, port).await {
             Ok(conn) => return Ok(conn),
+            Err(refused @ AetherError::Socks(SocksError::GatewayRefused { .. })) => {
+                return Err(refused)
+            }
             Err(e) => retire_gateway(&e.to_string()),
         }
     }
@@ -3015,13 +3085,10 @@ async fn handle_http_client(mut sock: TcpStream, stack: StackHandle) -> Result<(
 
     let (sender, from_stack, leftover) = channel;
 
-    let preamble = match &request.rewritten {
-        Some(line) => {
-            let rest = text.split_once("\r\n").map(|(_, tail)| tail).unwrap_or("");
-            Some(format!("{line}{rest}").into_bytes())
-        }
-        None => None,
-    };
+    let preamble = request
+        .rewritten
+        .as_deref()
+        .map(|line| forwarded_head(line, &text).into_bytes());
 
     if request.rewritten.is_none() {
         sock.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -3082,9 +3149,8 @@ async fn relay_http_direct(
     match &request.rewritten {
         Some(line) => {
             let text = String::from_utf8_lossy(head).to_string();
-            let rest = text.split_once("\r\n").map(|(_, tail)| tail).unwrap_or("");
             upstream
-                .write_all(format!("{line}{rest}").as_bytes())
+                .write_all(forwarded_head(line, &text).as_bytes())
                 .await?;
         }
         None => {
@@ -3102,7 +3168,7 @@ async fn relay_http_direct(
 
 #[cfg(test)]
 mod http_proxy_tests {
-    use super::{parse_authority, parse_request_line, read_head};
+    use super::{forwarded_head, parse_authority, parse_request_line, read_head};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
@@ -3174,6 +3240,27 @@ mod http_proxy_tests {
     fn a_connect_request_without_a_port_defaults_to_https() {
         let parsed = parse_request_line("CONNECT example.com HTTP/1.1").expect("parsed");
         assert_eq!(parsed.port, 443);
+    }
+
+    #[test]
+    fn a_forwarded_request_asks_the_origin_to_close_after_its_answer() {
+        let head = "GET http://example.com/a HTTP/1.1\r\nHost: example.com\r\n\
+                    Proxy-Connection: Keep-Alive\r\nConnection: keep-alive\r\n\
+                    Keep-Alive: timeout=5\r\nAccept: */*\r\n\r\n";
+        assert_eq!(
+            forwarded_head("GET /a HTTP/1.1\r\n", head),
+            "GET /a HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        );
+    }
+
+    #[test]
+    fn a_forwarded_upgrade_keeps_its_connection_fields() {
+        let head = "GET http://example.com/ws HTTP/1.1\r\nHost: example.com\r\n\
+                    Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+        assert_eq!(
+            forwarded_head("GET /ws HTTP/1.1\r\n", head),
+            "GET /ws HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+        );
     }
 
     #[test]
@@ -3289,7 +3376,7 @@ mod sniff_route_tests {
 
     #[tokio::test]
     async fn a_server_speaks_first_protocol_survives_the_sniff_window() {
-        std::env::set_var("AETHER_ROUTE_SNIFF_MS", "50");
+        crate::settings::set("AETHER_ROUTE_SNIFF_MS", "50");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
 
@@ -3300,7 +3387,7 @@ mod sniff_route_tests {
 
         let (mut server, _) = listener.accept().await.unwrap();
         let head = read_sniff_head(&mut server).await;
-        std::env::remove_var("AETHER_ROUTE_SNIFF_MS");
+        crate::settings::remove("AETHER_ROUTE_SNIFF_MS");
 
         assert_eq!(
             head,
@@ -3326,132 +3413,14 @@ mod sniff_route_tests {
 
     #[test]
     fn sniffing_is_on_unless_it_is_turned_off() {
-        std::env::remove_var("AETHER_ROUTE_SNIFF");
+        crate::settings::remove("AETHER_ROUTE_SNIFF");
         assert!(sniff_enabled());
-        std::env::set_var("AETHER_ROUTE_SNIFF", "0");
+        crate::settings::set("AETHER_ROUTE_SNIFF", "0");
         assert!(!sniff_enabled());
-        std::env::set_var("AETHER_ROUTE_SNIFF", "off");
+        crate::settings::set("AETHER_ROUTE_SNIFF", "off");
         assert!(!sniff_enabled());
-        std::env::set_var("AETHER_ROUTE_SNIFF", "1");
+        crate::settings::set("AETHER_ROUTE_SNIFF", "1");
         assert!(sniff_enabled());
-        std::env::remove_var("AETHER_ROUTE_SNIFF");
+        crate::settings::remove("AETHER_ROUTE_SNIFF");
     }
-}
-
-const AUTH_NONE: u8 = 0x00;
-
-const AUTH_USERPASS: u8 = 0x02;
-
-const AUTH_UNACCEPTABLE: u8 = 0xFF;
-
-/// The username/password sub-negotiation carries its own version (RFC 1929).
-const AUTH_SUBVER: u8 = 0x01;
-
-/// Who may use the proxy.
-///
-/// Only interesting once the listener leaves loopback. A loopback port is
-/// reachable by this device and nothing else, so the question of who is
-/// calling does not arise; a port on the local network is reachable by every
-/// machine on it.
-#[derive(Clone, Debug, Default)]
-pub struct Access {
-    /// Demanded of every client. `None` accepts anyone who reaches the port.
-    pub credentials: Option<Credentials>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Credentials {
-    pub username: String,
-    pub password: String,
-}
-
-impl Credentials {
-    /// Compares without returning early on the first wrong byte.
-    ///
-    /// The client controls how long it takes to be told no, and a comparison
-    /// that stops at the first mismatch tells them where it was. Over a LAN
-    /// the timing is measurable.
-    fn matches(&self, username: &[u8], password: &[u8]) -> bool {
-        constant_time_eq(self.username.as_bytes(), username)
-            & constant_time_eq(self.password.as_bytes(), password)
-    }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Set once per session rather than passed down: `serve` has nine callers
-/// across the tunnels, and none of them has an opinion about access.
-static ACCESS: std::sync::RwLock<Option<Access>> = std::sync::RwLock::new(None);
-
-pub fn configure_access(access: Access) {
-    if let Ok(mut slot) = ACCESS.write() {
-        *slot = Some(access);
-    }
-}
-
-fn access() -> Access {
-    ACCESS
-        .read()
-        .ok()
-        .and_then(|slot| slot.clone())
-        .unwrap_or_default()
-}
-
-/// Whether a client that reached the port is allowed to be there.
-///
-/// A loopback listener answers anyone, because only this device could have
-/// dialled it. A listener on any other address is on a network, and a phone on
-/// mobile data holds a routable address -- so without this, sharing to the LAN
-/// would also be sharing to whatever else can route to the phone.
-fn allowed_source(listen: IpAddr, peer: IpAddr) -> bool {
-    listen.is_loopback() || is_local_network(peer)
-}
-
-fn is_local_network(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() {
-                return true;
-            }
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return mapped.is_loopback() || mapped.is_private() || mapped.is_link_local();
-            }
-            let first = v6.segments()[0];
-            // fc00::/7 unique-local and fe80::/10 link-local.
-            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-/// The username/password exchange of RFC 1929.
-async fn authenticate(sock: &mut TcpStream, credentials: &Credentials) -> Result<()> {
-    let mut head = [0u8; 2];
-    sock.read_exact(&mut head).await?;
-    if head[0] != AUTH_SUBVER {
-        return Err(AetherError::Other("bad auth version".into()));
-    }
-    let mut username = vec![0u8; head[1] as usize];
-    sock.read_exact(&mut username).await?;
-
-    let mut plen = [0u8; 1];
-    sock.read_exact(&mut plen).await?;
-    let mut password = vec![0u8; plen[0] as usize];
-    sock.read_exact(&mut password).await?;
-
-    if !credentials.matches(&username, &password) {
-        sock.write_all(&[AUTH_SUBVER, 0x01]).await?;
-        return Err(AetherError::Other("bad socks credentials".into()));
-    }
-    sock.write_all(&[AUTH_SUBVER, 0x00]).await?;
-    Ok(())
 }

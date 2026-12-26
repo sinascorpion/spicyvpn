@@ -1,35 +1,29 @@
 use std::net::IpAddr;
-
 use std::net::Ipv4Addr;
-
 use std::net::SocketAddr;
-
 use std::time::{Duration, Instant};
 
 use boring::pkey::PKey;
-
 use boring::ssl::{SslConnector, SslMethod};
-
 use boring::x509::X509;
-
 use bytes::Bytes;
-
 use http::Method;
-
 use tokio::net::TcpStream;
-
 use tokio::sync::{mpsc, oneshot};
 
 use crate::consts;
-
 use crate::error::{AetherError, Result};
 
+#[derive(Debug, thiserror::Error)]
+pub enum H2Error {
+    #[error("h2 verify timeout")]
+    VerifyTimeout,
+    #[error("h2 connect-ip status {0}")]
+    Refused(u16),
+}
 use crate::fragment::{FragmentConfig, FragmentingStream};
-
 use crate::masque::{self, Capsule, CapsuleParser};
-
 use crate::quic::{AssignedAddr, Control, Internals};
-
 use crate::tls;
 
 /// ALPN: HTTP/2, then HTTP/1.1, as Chrome offers them; the edge picks HTTP/2, which the
@@ -101,7 +95,7 @@ pub struct H2TunnelConfig {
     pub local_ipv4: Ipv4Addr,
     pub quiet: bool,
     pub pin_endpoint: bool,
-    pub expected_pins: Vec<Vec<u8>>,
+    pub expected_pins: &'static [crate::consts::Pin],
     /// The ECHConfigList the handshake offers: the session's, see `tls::session_ech`, or
     /// none, as on the inner hop of masque-in-masque, which rides inside the outer one.
     pub ech_config_list: Option<Vec<u8>>,
@@ -115,35 +109,16 @@ fn log_or_debug(quiet: bool, msg: String) {
     }
 }
 
-fn data_check_enabled() -> bool {
-    std::env::var("AETHER_MASQUE_NO_DATA_CHECK").is_err()
-}
-
-fn validation_timeout() -> Duration {
-    let secs = std::env::var("AETHER_MASQUE_VALIDATE_SECS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&v| v > 0)
-        .map(|v| v.min(86_400))
-        .unwrap_or(10);
-    Duration::from_secs(secs)
-}
-
-const DATA_PROBE_REQUIRED_SUCCESSES: u32 = 2;
-
-/// How long a data-plane probe waits for its answer before another is sent.
-///
-/// The probe is one datagram, and a datagram can be lost. The tunnel has always
-/// sent it again on this interval; the check an endpoint has to pass before it
-/// is chosen sent it once and then waited, so a single lost probe cost a
-/// working edge its whole timeout and the verdict "does not answer". That check
-/// is every H2 candidate the scanner tries and every remembered or assigned
-/// endpoint verified before use -- on the framing most filtered networks leave
-/// open.
 const DATA_PROBE_RESEND: Duration = Duration::from_millis(700);
 
+fn data_probe(local: Ipv4Addr) -> Bytes {
+    Bytes::from(masque::encode_datagram_capsule(
+        &masque::build_dns_probe_packet(local),
+    ))
+}
+
 fn h2_keepalive_interval() -> Duration {
-    let secs = std::env::var("AETHER_MASQUE_H2_KEEPALIVE_SECS")
+    let secs = crate::settings::var("AETHER_MASQUE_H2_KEEPALIVE_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -153,7 +128,7 @@ fn h2_keepalive_interval() -> Duration {
 }
 
 fn h2_keepalive_timeout() -> Duration {
-    let secs = std::env::var("AETHER_MASQUE_H2_KEEPALIVE_TIMEOUT_SECS")
+    let secs = crate::settings::var("AETHER_MASQUE_H2_KEEPALIVE_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&v| v > 0)
@@ -163,7 +138,7 @@ fn h2_keepalive_timeout() -> Duration {
 }
 
 pub fn enabled() -> bool {
-    match std::env::var("AETHER_MASQUE_HTTP2") {
+    match crate::settings::var("AETHER_MASQUE_HTTP2") {
         Ok(v) => {
             let v = v.trim().to_lowercase();
             v == "1" || v == "true" || v == "h2" || v == "yes" || v == "on"
@@ -173,7 +148,7 @@ pub fn enabled() -> bool {
 }
 
 pub fn h2_peer(quic_peer: SocketAddr) -> SocketAddr {
-    if let Ok(v) = std::env::var("AETHER_MASQUE_H2_PEER") {
+    if let Ok(v) = crate::settings::var("AETHER_MASQUE_H2_PEER") {
         if let Ok(addr) = v.trim().parse::<SocketAddr>() {
             return addr;
         }
@@ -199,19 +174,13 @@ fn build_tls(cfg: &H2TunnelConfig) -> Result<boring::ssl::ConnectConfiguration> 
         .set_private_key(&key)
         .map_err(|e| AetherError::Tls(e.to_string()))?;
 
-    // Install TLS verification:
-    // pin_endpoint=true with pins: pin-based verification (SNI can be spoofed)
-    // pin_endpoint=false: SslVerifyMode::NONE (default, required for Cloudflare MASQUE edges)
-    let pin_refs: Vec<&[u8]> = cfg.expected_pins.iter().map(|p| p.as_slice()).collect();
-    tls::install_verification(&mut *builder, cfg.pin_endpoint, &pin_refs)?;
+    tls::install_verification(&mut builder, cfg.pin_endpoint, cfg.expected_pins)?;
 
     let connector = builder.build();
     let mut config = connector
         .configure()
         .map_err(|e| AetherError::Tls(e.to_string()))?;
 
-    // TLS server-certificate verification is unconditionally disabled
-    // (see tls::install_verification), so the hostname check is skipped too.
     config.set_verify_hostname(false);
     config.set_use_server_name_indication(true);
     fingerprint.prepare(&mut config, H2_ALPN)?;
@@ -234,12 +203,8 @@ fn build_connect_request(cfg: &H2TunnelConfig) -> Result<http::Request<()>> {
 
 pub async fn dial(peer: std::net::SocketAddr) -> Result<TcpStream> {
     match crate::upstream::configured() {
-        Some(proxy) => proxy.connect(peer).await,
-        // Not TcpStream::connect: the socket has to be protected before the
-        // SYN leaves, or on Android it goes out through the tunnel this
-        // connection is being made to build. egress does that -- see its
-        // apply().
-        None => crate::egress::tcp_connect(peer)
+        Some(proxy) if !crate::routing::is_private(peer.ip()) => proxy.connect(peer).await,
+        _ => crate::egress::tcp_connect(peer)
             .await
             .map_err(AetherError::Io),
     }
@@ -306,55 +271,181 @@ async fn connect_tls(
     }
 }
 
+struct ConnectIp {
+    response: http::Response<h2::RecvStream>,
+    send_stream: h2::SendStream<Bytes>,
+    ping_pong: h2::PingPong,
+    _driver: AbortOnDrop,
+}
+
+const CONNECT_IP_TRIES: usize = 4;
+
+async fn connect_ip(cfg: &H2TunnelConfig, fragment: FragmentConfig) -> Result<ConnectIp> {
+    let mut tries = 1;
+    loop {
+        match try_connect_ip(cfg, fragment).await {
+            Err(e) if tries < CONNECT_IP_TRIES && from_a_server_without_masque(&e) => {
+                tries += 1;
+                log::debug!(
+                    "[h2] {} answered from a server without masque ({e}); connecting again, try {tries}",
+                    cfg.peer
+                );
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+fn from_a_server_without_masque(error: &AetherError) -> bool {
+    match error {
+        AetherError::MasqueH2(H2Error::Refused(status)) => *status == 400,
+        AetherError::Tls(reason) => reason.contains("CERTIFICATE_VERIFY_FAILED"),
+        _ => false,
+    }
+}
+
+async fn try_connect_ip(cfg: &H2TunnelConfig, fragment: FragmentConfig) -> Result<ConnectIp> {
+    let tls = connect_tls(cfg, fragment).await?;
+    log_or_debug(
+        cfg.quiet,
+        format!(
+            "[h2] tls established; alpn={}",
+            String::from_utf8_lossy(tls.ssl().selected_alpn_protocol().unwrap_or(b""))
+        ),
+    );
+
+    let (h2, mut connection) = h2_builder()
+        .handshake(tls)
+        .await
+        .map_err(|e| AetherError::Masque(format!("h2 handshake: {e}")))?;
+
+    // Worth saying out loud: this is the ceiling on a download, at
+    // window / round-trip-time, and it is the first thing to look at when the
+    // HTTP/2 carrier is slower than the line underneath it.
+    log_or_debug(
+        cfg.quiet,
+        format!(
+            "[h2] flow control: stream window {}KB, connection window {}KB, max frame {}KB",
+            crate::sysprofile::h2_stream_window_bytes() / 1024,
+            crate::sysprofile::h2_connection_window_bytes() / 1024,
+            H2_MAX_FRAME_SIZE / 1024,
+        ),
+    );
+
+    let ping_pong = connection
+        .ping_pong()
+        .ok_or_else(|| AetherError::Masque("h2 connection does not support ping".into()))?;
+
+    let driver = tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            log::debug!("[h2] connection driver ended: {e}");
+        }
+    });
+    let _driver = AbortOnDrop(driver.abort_handle());
+
+    let mut h2 = h2
+        .ready()
+        .await
+        .map_err(|e| AetherError::Masque(format!("h2 ready: {e}")))?;
+
+    let (response, send_stream) = h2
+        .send_request(build_connect_request(cfg)?, false)
+        .map_err(|e| AetherError::Masque(format!("send_request: {e}")))?;
+    log_or_debug(
+        cfg.quiet,
+        format!("[h2] connect-ip request sent to {}", cfg.authority),
+    );
+
+    let response = response
+        .await
+        .map_err(|e| AetherError::Masque(format!("await response: {e}")))?;
+    let status = response.status();
+    log_or_debug(
+        cfg.quiet,
+        format!("[h2] connect-ip status: {}", status.as_u16()),
+    );
+    if !status.is_success() {
+        return Err(H2Error::Refused(status.as_u16()).into());
+    }
+
+    Ok(ConnectIp {
+        response,
+        send_stream,
+        ping_pong,
+        _driver,
+    })
+}
+
 pub async fn verify_h2(cfg: &H2TunnelConfig, timeout: Duration) -> Result<Duration> {
     let start = Instant::now();
-    let data_check = data_check_enabled();
+    let data_check = masque::data_check_enabled();
 
     let attempt = async {
-        let tls = connect_tls(cfg, FragmentConfig::from_env()).await?;
-        let (h2, connection) = h2_builder()
-            .handshake(tls)
-            .await
-            .map_err(|e| AetherError::Masque(format!("h2 handshake: {e}")))?;
-        let _driver = AbortOnDrop(
-            tokio::spawn(async move {
-                let _ = connection.await;
-            })
-            .abort_handle(),
-        );
-        let mut h2 = h2
-            .ready()
-            .await
-            .map_err(|e| AetherError::Masque(format!("h2 ready: {e}")))?;
-        let req = build_connect_request(cfg)?;
-        let (resp_fut, mut send_stream) = h2
-            .send_request(req, false)
-            .map_err(|e| AetherError::Masque(format!("send_request: {e}")))?;
-        let response = resp_fut
-            .await
-            .map_err(|e| AetherError::Masque(format!("await response: {e}")))?;
-        let status = response.status();
-        if !status.is_success() {
-            // The edge's own reason, not just the number. A bare status is what
-            // several thousand probes collapse into "no clean endpoint found",
-            // and it is the difference between a network that is blocking us
-            // and a request contract that has moved.
-            return Err(AetherError::Masque(describe_refusal(&response)));
-        }
+        let ConnectIp {
+            response,
+            mut send_stream,
+            ping_pong: _,
+            _driver,
+        } = connect_ip(cfg, FragmentConfig::from_env()).await?;
 
         if !data_check {
             return Ok(());
         }
 
         let mut recv_body = response.into_body();
-        let probe = masque::build_dns_probe_packet(cfg.local_ipv4);
-        prove_data_plane(&mut recv_body, &mut send_stream, &probe).await
+        let mut capsules = CapsuleParser::new();
+        send_capsule(&mut send_stream, data_probe(cfg.local_ipv4)).await?;
+
+        let mut probe_successes: u32 = 0;
+        let mut resend = tokio::time::interval(DATA_PROBE_RESEND);
+        resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        resend.tick().await;
+
+        loop {
+            tokio::select! {
+                biased;
+
+                data = futures::future::poll_fn(|cx| recv_body.poll_data(cx)) => {
+                    match data {
+                        Some(Ok(chunk)) => {
+                            let _ = recv_body.flow_control().release_capacity(chunk.len());
+                            capsules.push(&chunk);
+                            loop {
+                                match capsules.next_capsule() {
+                                    Ok(Some(Capsule::Datagram(_))) => {
+                                        probe_successes += 1;
+                                        if probe_successes >= masque::DATA_PROBE_REQUIRED_SUCCESSES {
+                                            return Ok(());
+                                        }
+                                        send_capsule(&mut send_stream, data_probe(cfg.local_ipv4)).await?;
+                                        resend.reset();
+                                    }
+                                    Ok(Some(_)) => continue,
+                                    Ok(None) => break,
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                        Some(Err(e)) => {
+                            return Err(AetherError::Masque(format!("h2 body: {e}")));
+                        }
+                        None => {
+                            return Err(AetherError::Masque("h2 stream closed before data".into()));
+                        }
+                    }
+                }
+
+                _ = resend.tick() => {
+                    send_capsule(&mut send_stream, data_probe(cfg.local_ipv4)).await?;
+                }
+            }
+        }
     };
 
     match tokio::time::timeout(timeout, attempt).await {
         Ok(Ok(())) => Ok(start.elapsed()),
         Ok(Err(e)) => Err(e),
-        Err(_) => Err(AetherError::Other("h2 verify timeout".into())),
+        Err(_) => Err(H2Error::VerifyTimeout.into()),
     }
 }
 
@@ -373,8 +464,7 @@ pub async fn run(
 ) -> Result<()> {
     let (outbound_rx, inbound_tx, mut ctrl_rx) = internals.into_parts();
     let quiet = cfg.quiet;
-    let data_check = data_check_enabled();
-    let probe_packet = masque::build_dns_probe_packet(cfg.local_ipv4);
+    let data_check = masque::data_check_enabled();
     let mut ready_tx = ready_tx;
     let mut ready_fired = false;
     let mut validate_successes: u32 = 0;
@@ -392,70 +482,12 @@ pub async fn run(
         );
     }
 
-    let tls = connect_tls(&cfg, frag_cfg).await?;
-    log_or_debug(
-        quiet,
-        format!(
-            "[h2] tls established; alpn={}",
-            String::from_utf8_lossy(tls.ssl().selected_alpn_protocol().unwrap_or(b""))
-        ),
-    );
-
-    let (h2, mut connection) = h2_builder()
-        .handshake(tls)
-        .await
-        .map_err(|e| AetherError::Masque(format!("h2 handshake: {e}")))?;
-
-    // Worth saying out loud: this is the ceiling on a download, at
-    // window / round-trip-time, and it is the first thing to look at when the
-    // HTTP/2 carrier is slower than the line underneath it.
-    log_or_debug(
-        quiet,
-        format!(
-            "[h2] flow control: stream window {}KB, connection window {}KB, max frame {}KB",
-            crate::sysprofile::h2_stream_window_bytes() / 1024,
-            crate::sysprofile::h2_connection_window_bytes() / 1024,
-            H2_MAX_FRAME_SIZE / 1024,
-        ),
-    );
-
-    let mut ping_pong = connection
-        .ping_pong()
-        .ok_or_else(|| AetherError::Masque("h2 connection does not support ping".into()))?;
-
-    let driver_handle = tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            log::debug!("[h2] connection driver ended: {e}");
-        }
-    });
-    let _driver_guard = AbortOnDrop(driver_handle.abort_handle());
-
-    let mut h2 = h2
-        .ready()
-        .await
-        .map_err(|e| AetherError::Masque(format!("h2 ready: {e}")))?;
-
-    let req = build_connect_request(&cfg)?;
-
-    let (resp_fut, send_stream) = h2
-        .send_request(req, false)
-        .map_err(|e| AetherError::Masque(format!("send_request: {e}")))?;
-    log_or_debug(
-        quiet,
-        format!("[h2] connect-ip request sent to {}", cfg.authority),
-    );
-
-    let response = resp_fut
-        .await
-        .map_err(|e| AetherError::Masque(format!("await response: {e}")))?;
-    let status = response.status();
-    log_or_debug(
-        quiet,
-        format!("[h2] connect-ip status: {}", status.as_u16()),
-    );
-    if !status.is_success() {
-        return Err(AetherError::Masque(describe_refusal(&response)));
-    }
+    let ConnectIp {
+        response,
+        send_stream,
+        mut ping_pong,
+        _driver,
+    } = connect_ip(&cfg, frag_cfg).await?;
 
     let mut recv_body = response.into_body();
     let mut capsules = CapsuleParser::new();
@@ -472,15 +504,14 @@ pub async fn run(
 
     let mut validate_deadline: Option<Instant> = None;
     if data_check {
-        let framed = masque::encode_datagram_capsule(&probe_packet);
         if sender_tx
-            .send(SenderMsg::Capsule(Bytes::from(framed)))
+            .send(SenderMsg::Capsule(data_probe(cfg.local_ipv4)))
             .await
             .is_err()
         {
             log::debug!("[h2] initial data-plane probe: the send path is gone");
         }
-        validate_deadline = Some(Instant::now() + validation_timeout());
+        validate_deadline = Some(Instant::now() + masque::validation_timeout());
         log_or_debug(
             quiet,
             "[h2] validating data-plane (end-to-end probe) before exposing socks5".to_string(),
@@ -558,8 +589,7 @@ pub async fn run(
             }
 
             _ = probe_interval.tick(), if data_check && !ready_fired => {
-                let framed = masque::encode_datagram_capsule(&probe_packet);
-                if sender_tx.try_send(SenderMsg::Capsule(Bytes::from(framed))).is_err() {
+                if sender_tx.try_send(SenderMsg::Capsule(data_probe(cfg.local_ipv4))).is_err() {
                     log::trace!("[h2] data-plane probe resend was dropped");
                 }
             }
@@ -601,9 +631,9 @@ pub async fn run(
                             validate_successes += 1;
                             log::debug!(
                                 "[h2] data-plane round-trip {}/{} confirmed",
-                                validate_successes, DATA_PROBE_REQUIRED_SUCCESSES
+                                validate_successes, masque::DATA_PROBE_REQUIRED_SUCCESSES
                             );
-                            if validate_successes >= DATA_PROBE_REQUIRED_SUCCESSES {
+                            if validate_successes >= masque::DATA_PROBE_REQUIRED_SUCCESSES {
                                 ready_fired = true;
                                 validate_deadline = None;
                                 if let Some(tx) = ready_tx.take() {
@@ -611,9 +641,8 @@ pub async fn run(
                                 }
                                 log_or_debug(quiet, "[h2] tunnel validated (end-to-end data confirmed); exposing socks5".to_string());
                             } else {
-                                let framed = masque::encode_datagram_capsule(&probe_packet);
                                 if sender_tx
-                                    .try_send(SenderMsg::Capsule(Bytes::from(framed)))
+                                    .try_send(SenderMsg::Capsule(data_probe(cfg.local_ipv4)))
                                     .is_err()
                                 {
                                     log::trace!("[h2] follow-up data-plane probe was dropped");
@@ -721,7 +750,7 @@ fn drain_capsules(
 ) -> bool {
     let mut delivered = false;
     loop {
-        match capsules.next() {
+        match capsules.next_capsule() {
             Ok(Some(Capsule::Datagram(payload))) => {
                 let pkt = match masque::strip_datagram_context(&payload) {
                     Some(inner) => inner,
@@ -788,89 +817,5 @@ mod tests {
         assert!(!rejected_ech("TLS handshake failed [WRONG_VERSION_NUMBER]"));
         assert!(!rejected_ech("unknown BoringSSL error"));
         assert!(!rejected_ech("the SSL session has been shut down"));
-    }
-}
-
-/// What the edge said when it refused, in one line.
-///
-/// Headers as well as the status, because Cloudflare explains itself in
-/// `cf-`-prefixed ones and a number on its own cannot tell a blocked network
-/// from a request it no longer accepts.
-fn describe_refusal(response: &http::Response<h2::RecvStream>) -> String {
-    let mut described = format!("h2 connect-ip status {}", response.status().as_u16());
-    for (name, value) in response.headers() {
-        let name = name.as_str();
-        if name.starts_with("cf-") || name == "reason" || name == "x-error" {
-            described.push_str(&format!(
-                "; {name}={}",
-                value.to_str().unwrap_or("<not text>")
-            ));
-        }
-    }
-    described
-}
-
-/// Sends `probe` through an open connect-ip stream until enough answers have
-/// come back to call the edge's data plane working.
-///
-/// Returns only on an answer or on the stream failing; the caller's timeout is
-/// what ends a wait for an edge that never answers.
-async fn prove_data_plane(
-    recv_body: &mut h2::RecvStream,
-    send_stream: &mut h2::SendStream<Bytes>,
-    probe: &[u8],
-) -> Result<()> {
-    let mut capsules = CapsuleParser::new();
-    let framed = masque::encode_datagram_capsule(probe);
-    send_capsule(send_stream, Bytes::from(framed)).await?;
-
-    let mut probe_successes: u32 = 0;
-    // Sent again until answered, as the tunnel itself does. The first tick of
-    // an interval is immediate and the probe has just gone, so it is spent here
-    // rather than sending a second copy at once.
-    let mut resend = tokio::time::interval(DATA_PROBE_RESEND);
-    resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    resend.tick().await;
-
-    loop {
-        tokio::select! {
-            biased;
-
-            data = futures::future::poll_fn(|cx| recv_body.poll_data(cx)) => {
-                match data {
-                    Some(Ok(chunk)) => {
-                        let _ = recv_body.flow_control().release_capacity(chunk.len());
-                        capsules.push(&chunk);
-                        loop {
-                            match capsules.next() {
-                                Ok(Some(Capsule::Datagram(_))) => {
-                                    probe_successes += 1;
-                                    if probe_successes >= DATA_PROBE_REQUIRED_SUCCESSES {
-                                        return Ok(());
-                                    }
-                                    let framed = masque::encode_datagram_capsule(probe);
-                                    send_capsule(send_stream, Bytes::from(framed)).await?;
-                                    resend.reset();
-                                }
-                                Ok(Some(_)) => continue,
-                                Ok(None) => break,
-                                Err(_) => break,
-                            }
-                        }
-                    }
-                    Some(Err(e)) => {
-                        return Err(AetherError::Masque(format!("h2 body: {e}")));
-                    }
-                    None => {
-                        return Err(AetherError::Masque("h2 stream closed before data".into()));
-                    }
-                }
-            }
-
-            _ = resend.tick() => {
-                let framed = masque::encode_datagram_capsule(probe);
-                send_capsule(send_stream, Bytes::from(framed)).await?;
-            }
-        }
     }
 }

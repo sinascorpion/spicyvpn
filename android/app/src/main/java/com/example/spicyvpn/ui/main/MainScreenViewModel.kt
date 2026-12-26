@@ -267,6 +267,21 @@ class MainScreenViewModel : ViewModel() {
                         }
                     }
                 }
+                // Small verified pools may contain only Auto candidates. Never
+                // discard an existing list after a failed upstream test cycle.
+                val autoArray = jsonObj.optJSONArray("auto_connect") ?: org.json.JSONArray()
+                if (flatManualList.isEmpty()) {
+                    for (i in 0 until autoArray.length()) {
+                        val url = autoArray.optString(i).trim()
+                        if (url.isBlank() || flatManualList.any { it.url == url }) continue
+                        val meta = jsonObj.optJSONObject("exit_metadata")?.optJSONObject(url)
+                        val country = if (meta?.optBoolean("country_verified") == true) meta.optString("country") else ""
+                        flatManualList.add(ProxyNode(url = url, ping = 0, name = "Server${i + 1}", country = country))
+                    }
+                }
+                if (flatManualList.isEmpty() && pinnedNodes.isEmpty()) {
+                    throw IllegalStateException("Server inventory is empty, keeping previous profiles")
+                }
                 pinnedManualProxies = pinnedNodes.take(50)
                 val pinnedUrls = pinnedManualProxies.map { it.url }.toSet()
 
@@ -340,7 +355,6 @@ class MainScreenViewModel : ViewModel() {
                 if (hasManualPingTest) sortManualProxies()
 
                 // auto_connect: list of URLs
-                val autoArray = jsonObj.getJSONArray("auto_connect")
                 val autoList = mutableListOf<ProxyNode>()
                 for (i in 0 until autoArray.length()) {
                     val url = autoArray.getString(i)

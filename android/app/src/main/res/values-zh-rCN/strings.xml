@@ -470,5 +470,7 @@
         <item>本地</item>
         <item>WebDAV</item>
     </string-array>
+    <string name="firefox_accounts_hint">请在本地面板添加 Firefox 账号并设置优先级（自动备用切换 / fallback）。还没有账号？前往注册：</string>
+    <string name="firefox_add_config">添加配置</string>
 
 </resources>

@@ -4,12 +4,12 @@
 
 Multi-engine VPN client
 
-## Features
+## Android Features
 
 - Auto, Manual and Custom connection modes.
 - Configuration imports, subscription groups, folders and sharing.
 - Xray, VLESS, VMess, Trojan, Shadowsocks and Hysteria2.
-- WireGuard, AmneziaWG, OpenVPN, OpenConnect and IKEv2.
+- WireGuard, AmneziaWG, OpenVPN, OpenConnect and Android IKEv2.
 - SSH with optional TLS and upstream proxy support.
 - Aether, WARP, Psiphon and Tor transports.
 - DNSTT, MasterDNS, StormDNS and DNS-only profiles.

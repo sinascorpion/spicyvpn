@@ -78,6 +78,10 @@
     <string name="server_lab_port3">port</string>
     <string name="server_lab_id3">password</string>
     <string name="server_lab_security3">security</string>
+    <string name="ss_plugin_label">SIP002 plugin (optional)</string>
+    <string name="ss_uot_label">UDP over TCP</string>
+    <string name="ss_mux_label">Multiplexing</string>
+    <string name="ss_plugin_invalid">Unsupported plugin or transport combination</string>
     <string name="server_lab_id4">Password(Optional)</string>
     <string name="server_lab_security4">User(Optional)</string>
     <string name="server_lab_encryption">encryption</string>
@@ -506,4 +510,6 @@
     <string name="native_dns_method">Encryption method (0–5)</string>
     <string name="native_dns_resolvers">DNS resolvers (one per line)</string>
     <string name="configuration_text">Configuration text / link (optional)</string>
+    <string name="firefox_accounts_hint">Add Firefox accounts and set their priority in the local dashboard (automatic fallback). No account yet? Sign up at:</string>
+    <string name="firefox_add_config">Add configuration</string>
 </resources>

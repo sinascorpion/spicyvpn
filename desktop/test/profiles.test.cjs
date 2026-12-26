@@ -31,13 +31,28 @@ test('all runtime control listeners are loopback-only and authenticated', () => 
 test('country routing is opt-in; TUN and DNS-only do not silently become system proxy', () => {
   const ports = { proxy: 18888, api: 18889, dns: 18890, secret: 'random-test' };
   const p = { engine: 'dns', data: { resolver: '1.1.1.1' } };
-  const base = buildConfig(p, { mode: 'proxy' }, ports);
-  assert.equal(base.tun.enable, true); assert.deepEqual(base.dns.nameserver, ['1.1.1.1']); assert.equal(base.rules.at(-1), 'MATCH,DIRECT');
+  const base = buildConfig(p, { mode: 'proxy', processes: ['browser'], processMode: 'include' }, ports);
+  assert.equal(base.tun.enable, false); assert.deepEqual(base.dns.nameserver, ['1.1.1.1']); assert.equal(base.rules.at(-1), 'MATCH,DIRECT');
+  assert(!base.rules.some(r => r.endsWith(',SPICY')));
   assert(!base.rules.some(r => r.startsWith('GEOIP')));
   const routed = buildConfig(p, { mode: 'tun', countries: ['ir'] }, ports);
+  assert.equal(routed.tun.enable, true);
   assert(routed.rules.includes('GEOIP,IR,DIRECT')); assert(routed.rules.includes('GEOSITE,ir,DIRECT'));
 });
 test('imported Xray JSON cannot bind arbitrary listeners', () => {
   const config = buildXray({ engine: 'xray-json', data: { api: {}, inbounds: [{ listen: '0.0.0.0' }], outbounds: [{ protocol: 'freedom' }] } }, 12345);
   assert.equal(config.inbounds.length, 1); assert.equal(config.inbounds[0].listen, '127.0.0.1'); assert.equal(config.api, undefined);
+});
+
+test('per-app rules apply only to TUN and respect country bypass', () => {
+  const profile = { engine: 'mihomo', data: { type: 'socks5' } };
+  const ports = { proxy: 1, api: 2, dns: 3, secret: 'test' };
+  const settings = { processes: ['browser.exe', 'browser.exe'], processMode: 'include', countries: ['ir'] };
+  const proxy = buildConfig(profile, { ...settings, mode: 'proxy' }, ports);
+  assert(!proxy.rules.some(rule => rule.includes('browser.exe')));
+  assert.equal(proxy.rules.at(-1), 'MATCH,SPICY');
+  const tun = buildConfig(profile, { ...settings, mode: 'tun' }, ports);
+  assert.deepEqual(tun.rules.slice(-6), ['GEOSITE,ir,DIRECT', 'GEOIP,IR,DIRECT', 'PROCESS-NAME,browser.exe,SPICY', 'IN-TYPE,HTTP,SPICY', 'IN-TYPE,SOCKS,SPICY', 'MATCH,DIRECT']);
+  const bypass = buildConfig(profile, { ...settings, mode: 'tun', processMode: 'bypass' }, ports);
+  assert.deepEqual(bypass.rules.slice(-2), ['PROCESS-NAME,browser.exe,DIRECT', 'MATCH,SPICY']);
 });

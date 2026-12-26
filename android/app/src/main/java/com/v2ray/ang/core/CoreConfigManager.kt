@@ -779,7 +779,8 @@ object CoreConfigManager {
             return
         }
 
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true) {
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true &&
+            !MmkvManager.decodeSettingsBool(AppConfig.PREF_DNS_ONLY_MODE)) {
             val geositeCn = arrayListOf(AppConfig.GEOSITE_CN)
             val proxyDomain = collectUserRuleDomainsByTag(AppConfig.TAG_PROXY)
             val directDomain = collectUserRuleDomainsByTag(AppConfig.TAG_DIRECT)

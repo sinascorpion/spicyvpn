@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
+  <title>SpicyVPN QR Snip</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #000;
+      cursor: crosshair;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    #hint {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(20, 20, 24, 0.9);
+      color: #fff;
+      border: 1px solid #f15150;
+      padding: 9px 18px;
+      border-radius: 999px;
+      font: 600 13px/1.4 Inter, "Segoe UI", sans-serif;
+      pointer-events: none;
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+      z-index: 10;
+    }
+  </style>
+</head>
+<body>
+  <div id="hint">Drag a box over a QR code on screen — press Esc to cancel</div>
+  <canvas id="canvas"></canvas>
+  <script src="snip.js"></script>
+</body>
+</html>

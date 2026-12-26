@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tor_settings_title">تنظیمات Tor</string>
+    <string name="tor_unreachable">در دسترس نیست</string>
+    <string name="tor_broker_latency">تأخیر TCP واسطه: %1$d میلی‌ثانیه</string>
+    <string name="tor_testing">در حال آزمایش…</string>
+    <string name="tor_test_broker">آزمایش اتصال به واسطه</string>
+    <string name="tor_custom_bridges">پل‌های دلخواه (اختیاری)</string>
+    <string name="tor_invalid_bridge">همهٔ پل‌ها باید از یک روش انتقال پشتیبانی‌شده استفاده کنند.</string>
+    <string name="tor_save">ذخیره</string>
+    <string name="tor_cancel">انصراف</string>
+</resources>

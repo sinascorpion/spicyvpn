@@ -477,4 +477,6 @@
     <string name="custom_update_subscription">به‌روزرسانی سابسکریپشن</string>
     <string name="custom_subscription_update_failed">به‌روزرسانی سابسکریپشن ناموفق بود</string>
     <string name="tor_before_config">تور قبل از کانفیگ (TCP)</string>
+    <string name="firefox_accounts_hint">در داشبورد محلی اکانت‌های Firefox را اضافه و اولویت‌بندی کنید (جایگزین خودکار / fallback). اکانت ندارید؟ ثبت‌نام در:</string>
+    <string name="firefox_add_config">افزودن کانفیگ</string>
 </resources>

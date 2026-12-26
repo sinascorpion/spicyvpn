@@ -35,9 +35,12 @@ object TunnelBridgeManager {
      * Checks if this profile requires an independent background tunnel runner.
      */
     fun requiresTunnel(configType: EConfigType): Boolean {
-        return configType in setOf(EConfigType.SSH, EConfigType.DNSTT, EConfigType.AETHER,
+        return configType in setOf(EConfigType.FIREFOX, EConfigType.SSH, EConfigType.DNSTT, EConfigType.AETHER,
             EConfigType.MIHOMO, EConfigType.AMNEZIAWG, EConfigType.MASTERDNS, EConfigType.STORMDNS)
     }
+
+    fun requiresTunnel(profile: ProfileItem): Boolean = requiresTunnel(profile.configType) ||
+        (profile.configType == EConfigType.SHADOWSOCKS && com.v2ray.ang.fmt.ShadowsocksPluginConfig.requiresBridge(profile))
 
     /**
      * Starts the appropriate tunnel runner for this profile.
@@ -47,6 +50,11 @@ object TunnelBridgeManager {
         stopTunnel()
 
         when (profile.configType) {
+            EConfigType.FIREFOX -> {
+                val port = FirefoxBridge.connect(service)
+                synchronized(this) { activeBridgePort = port }
+                return port
+            }
             EConfigType.MASTERDNS, EConfigType.STORMDNS -> {
                 val runner = NativeDnsTunnelRunner(profile, service)
                 synchronized(this) { activeNativeDnsRunner = runner }
@@ -57,7 +65,7 @@ object TunnelBridgeManager {
                 }
                 return port
             }
-            EConfigType.MIHOMO, EConfigType.AMNEZIAWG -> {
+            EConfigType.MIHOMO, EConfigType.AMNEZIAWG, EConfigType.SHADOWSOCKS -> {
                 val runner = MihomoTunnelRunner(profile, service)
                 synchronized(this) { activeMihomoRunner = runner }
                 val port = runner.start()
@@ -112,6 +120,7 @@ object TunnelBridgeManager {
      */
     @Synchronized
     fun stopTunnel() {
+        FirefoxBridge.stop()
         activeNativeDnsRunner?.stop()
         activeNativeDnsRunner = null
         activeMihomoRunner?.stop()

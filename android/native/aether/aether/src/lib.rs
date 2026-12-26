@@ -1,4 +1,14 @@
 #![allow(dead_code)]
+mod carrier;
+pub mod handoff;
+mod modes;
+pub mod nat64;
+pub mod opener;
+mod prompt;
+mod provision;
+mod relay;
+pub mod settings;
+pub mod sni;
 pub mod account;
 
 pub mod aethernoize;
@@ -31,6 +41,7 @@ pub mod fragment;
 pub mod https;
 
 pub mod lastconn;
+pub mod embedded_lastconn;
 
 pub mod masque;
 
@@ -54,6 +65,7 @@ pub mod sniff;
 // Public for its access policy: the embedded caller decides who may use the
 // listener, and that type has to cross the crate boundary with the config.
 pub mod socks;
+pub mod embedded_socks;
 
 pub mod stats;
 
@@ -233,7 +245,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
     let mut tor_and_psiphon = TaskGuard::new();
     // Inside the tunnel, Tor or Psiphon dials the core's own listener: where it is bound, a port 0
     // asked for being the port the system picked.
-    let held = crate::socks::dialable(listeners.socks.local_addr().unwrap_or(listen));
+    let held = crate::embedded_socks::dialable(listeners.socks.local_addr().unwrap_or(listen));
     match tor::mode() {
         tor::Mode::Chain => {
             let through = held;
@@ -252,7 +264,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
             }
 
             let (socks, carrier) = tor::start_reverse(tor::state_dir(&base_config)).await?;
-            tor_and_psiphon.push(carrier);
+            tor_and_psiphon.push(carrier.abort_handle());
             std::env::set_var("AETHER_UPSTREAM", carrier_upstream("tor", socks)?);
             std::env::set_var("AETHER_MASQUE_HTTP2", "1");
             log::info!("[+] the tunnel is dialled through tor on the http/2 carrier");
@@ -278,7 +290,7 @@ pub async fn run_with(args: Vec<String>) -> Result<()> {
             }
 
             let (socks, carrier) = psiphon::start_reverse(psiphon::state_dir(&base_config)).await?;
-            tor_and_psiphon.push(carrier);
+            tor_and_psiphon.push(carrier.abort_handle());
             std::env::set_var("AETHER_UPSTREAM", carrier_upstream("psiphon", socks)?);
             std::env::set_var("AETHER_MASQUE_HTTP2", "1");
             log::info!("[+] the tunnel is dialled through psiphon on the http/2 carrier");
@@ -427,7 +439,7 @@ impl Listeners {
         broken: tokio::sync::mpsc::UnboundedSender<AetherError>,
     ) -> Result<Self> {
         Ok(Self {
-            socks: socks::bind_listener("socks5", listen, "--bind").await?,
+            socks: embedded_socks::bind_listener("socks5", listen, "--bind").await?,
             http: bind_http_proxy().await?,
             broken,
         })
@@ -441,18 +453,18 @@ impl Listeners {
 
     /// Serves both through `stack`, the tunnel's, for as long as that tunnel runs. The servers run
     /// inside this future, so a tunnel that ends, or is dropped, leaves none behind on them. A
-    /// server stops only when its listener itself is broken (see `socks::accept_backoff`), which
+    /// server stops only when its listener itself is broken (see `embedded_socks::accept_backoff`), which
     /// no tunnel could serve again: that is reported on `broken`, to end the core with it, rather
     /// than end one tunnel after another on it and blame their peers.
     async fn serve(&self, stack: &netstack::StackHandle) -> std::convert::Infallible {
         let http = async {
             match &self.http {
-                Some(listener) => socks::serve_http(listener, stack.clone()).await,
+                Some(listener) => embedded_socks::serve_http(listener, stack.clone()).await,
                 None => std::future::pending().await,
             }
         };
         let (what, stopped) = tokio::select! {
-            stopped = socks::serve(&self.socks, stack.clone()) => ("socks5 server", stopped),
+            stopped = embedded_socks::serve(&self.socks, stack.clone()) => ("socks5 server", stopped),
             stopped = http => ("http proxy", stopped),
         };
         let _ = self.broken.send(AetherError::Other(match stopped {
@@ -948,7 +960,7 @@ async fn adopt_team_profile(identity: account::Identity) -> account::Identity {
 
     if !identity.gateway_proxy.is_empty() {
         if std::env::var("AETHER_GATEWAY").is_ok() {
-            socks::set_gateway_proxy(&identity.gateway_proxy);
+            embedded_socks::set_gateway_proxy(&identity.gateway_proxy);
         } else {
             log::debug!(
                 "[zerotrust] the organization offers a gateway proxy at {}; pass --gateway to route http through it",
@@ -1345,7 +1357,7 @@ async fn register_identities(wanted: RegisterSet, base_config: &str) -> Result<(
     // The carrier ends as the registration does.
     let mut carried = TaskGuard::new();
     if let Some((name, (socks, carrier))) = carrier {
-        carried.push(carrier);
+        carried.push(carrier.abort_handle());
         std::env::set_var("AETHER_UPSTREAM", carrier_upstream(name, socks)?);
         log::info!("[+] the identities are registered through {name}");
     }
@@ -1429,7 +1441,7 @@ async fn select_peer(identity: &account::Identity, protocol: Protocol) -> Result
             log::info!("[*] hunting for a working MASQUE gateway (deep connect-ip verification)");
             let mode = prober::ScanMode::parse(&mode_str);
             let probe = prober::MasqueProbe {
-                sni: quic::masque_sni()?,
+                guises: prober::guises()?.into(),
                 authority: quic::default_authority().to_string(),
                 path: quic::default_path().to_string(),
                 cert_pem: std::sync::Arc::from(identity.cert_pem.clone()),
@@ -1597,7 +1609,7 @@ async fn hunt_masque_peer(
     );
     let mode = prober::ScanMode::parse(mode_str);
     let probe = prober::MasqueProbe {
-        sni: quic::masque_sni()?,
+        guises: prober::guises()?.into(),
         authority: quic::default_authority().to_string(),
         path: quic::default_path().to_string(),
         cert_pem: std::sync::Arc::from(identity.cert_pem.clone()),
@@ -1621,9 +1633,9 @@ async fn hunt_masque_peer(
 
 fn masque_carrier() -> &'static str {
     if masque_h2::enabled() {
-        lastconn::CARRIER_MASQUE_H2
+        embedded_lastconn::CARRIER_MASQUE_H2
     } else {
-        lastconn::CARRIER_MASQUE_H3
+        embedded_lastconn::CARRIER_MASQUE_H3
     }
 }
 
@@ -1663,6 +1675,7 @@ async fn quick_verify_masque_peer(
         }
     };
     let vp = quic::VerifyParams {
+        opener: match opener::current() { Ok(v)=>v, Err(_)=>return false },
         peer,
         sni: sni.clone(),
         authority: quic::default_authority().to_string(),
@@ -1686,7 +1699,7 @@ async fn quick_verify_masque_peer(
             local_ipv4: parse_local_v4(&identity.ipv4),
             quiet: true,
             pin_endpoint: true,
-            expected_pins: consts::masque_pins().iter().map(|p| p.to_vec()).collect(),
+            expected_pins: consts::MASQUE_PINS,
             ech_config_list: ech,
         };
         return masque_h2::verify_h2(&cfg, std::time::Duration::from_secs(5))
@@ -1697,7 +1710,7 @@ async fn quick_verify_masque_peer(
     quic::verify_masque(&vp).await.is_ok()
 }
 
-async fn want_quick_reconnect(cached: &lastconn::LastConnection) -> bool {
+async fn want_quick_reconnect(cached: &embedded_lastconn::LastConnection) -> bool {
     match std::env::var("AETHER_QUICK_RECONNECT").as_deref() {
         Ok("1") | Ok("true") | Ok("yes") | Ok("on") => return true,
         Ok("0") | Ok("false") | Ok("no") | Ok("off") => return false,
@@ -1741,8 +1754,8 @@ async fn run_masque(
     }
 
     if forced.is_none() && quick_peer.is_none() {
-        if let Some(cached) = lastconn::load(&lastconn_path) {
-            let ring = lastconn::usable_peers(&cached, masque_carrier());
+        if let Some(cached) = embedded_lastconn::load(&lastconn_path) {
+            let ring = embedded_lastconn::usable_peers(&cached, masque_carrier());
             if !ring.is_empty() && want_quick_reconnect(&cached).await {
                 for peer in ring {
                     log::info!("[*] verifying cached gateway {peer} before reuse");
@@ -1985,7 +1998,7 @@ async fn establish_masque(
             local_ipv4: parse_local_v4(&identity.ipv4),
             quiet: false,
             pin_endpoint: true,
-            expected_pins: consts::masque_pins().iter().map(|p| p.to_vec()).collect(),
+            expected_pins: consts::MASQUE_PINS,
             ech_config_list: ech.clone(),
         };
         log::info!("[+] [{label}] MASQUE transport: HTTP/2 (TCP) to {peer} (inner mtu {mtu})");
@@ -2012,7 +2025,7 @@ async fn establish_masque(
             local_ipv4: parse_local_v4(&identity.ipv4),
             quiet: false,
             max_datagram: datagram,
-            version_bait,
+            opener: if version_bait { opener::current()? } else { opener::Opener::NONE },
         };
         log::info!(
             "[+] [{label}] MASQUE transport: HTTP/3 (QUIC) to {peer} (inner mtu {mtu}, datagram {})",
@@ -2286,11 +2299,11 @@ async fn spawn_tcp_forwarder(
                         match stack.open_tcp(remote).await {
                             Ok(conn) => {
                                 let (sender, from_stack) = conn.into_split();
-                                socks::relay_tunneled(
+                                embedded_socks::relay_tunneled(
                                     sock,
                                     sender,
                                     from_stack,
-                                    socks::half_close_linger(),
+                                    embedded_socks::half_close_linger(),
                                 )
                                 .await;
                             }
@@ -2674,16 +2687,7 @@ async fn run_wireguard(
         {
             log::info!("[*] verifying the endpoint the organization assigned: {assigned}");
             for (name, profile) in &candidates {
-                match wireguard::verify_endpoint(
-                    assigned,
-                    private_key,
-                    peer_public,
-                    identity.client_id,
-                    ipv4,
-                    profile,
-                    std::time::Duration::from_secs(8),
-                    None,
-                )
+                match wireguard::verify_endpoint(&wireguard::Probe { peer: assigned, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: profile, keepalive: None }, std::time::Duration::from_secs(8))
                 .await
                 {
                     Ok(rtt) => {
@@ -2709,22 +2713,13 @@ async fn run_wireguard(
     }
 
     if forced.is_none() && quick.is_none() {
-        if let Some(cached) = lastconn::load(&lastconn_path) {
-            let ring = lastconn::usable_peers(&cached, lastconn::CARRIER_WIREGUARD);
+        if let Some(cached) = embedded_lastconn::load(&lastconn_path) {
+            let ring = embedded_lastconn::usable_peers(&cached, embedded_lastconn::CARRIER_WIREGUARD);
             if !ring.is_empty() && want_quick_reconnect(&cached).await {
                 let profile = aethernoize::from_profile(&cached.profile);
                 for peer in ring {
                     log::info!("[*] verifying cached WireGuard endpoint {peer} before reuse");
-                    match wireguard::verify_endpoint(
-                        peer,
-                        private_key,
-                        peer_public,
-                        identity.client_id,
-                        ipv4,
-                        &profile,
-                        std::time::Duration::from_secs(6),
-                        None,
-                    )
+                    match wireguard::verify_endpoint(&wireguard::Probe { peer: peer, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: &profile, keepalive: None }, std::time::Duration::from_secs(6))
                     .await
                     {
                         Ok(rtt) => {
@@ -2785,16 +2780,7 @@ async fn run_wireguard(
                     log::info!(
                         "[*] retrying last known-good WireGuard endpoint {p} before rescanning"
                     );
-                    match wireguard::verify_endpoint(
-                        *p,
-                        private_key,
-                        peer_public,
-                        identity.client_id,
-                        ipv4,
-                        profile,
-                        std::time::Duration::from_secs(6),
-                        None,
-                    )
+                    match wireguard::verify_endpoint(&wireguard::Probe { peer: *p, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: profile, keepalive: None }, std::time::Duration::from_secs(6))
                     .await
                     {
                         Ok(_) => Some(last_good.clone().unwrap()),
@@ -2821,16 +2807,7 @@ async fn run_wireguard(
                             log::info!(
                                 "[*] testing forced peer {peer} with aethernoize profile '{name}'"
                             );
-                            match wireguard::verify_endpoint(
-                                peer,
-                                private_key,
-                                peer_public,
-                                identity.client_id,
-                                ipv4,
-                                profile,
-                                std::time::Duration::from_secs(10),
-                                None,
-                            )
+                            match wireguard::verify_endpoint(&wireguard::Probe { peer: peer, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: profile, keepalive: None }, std::time::Duration::from_secs(10))
                             .await
                             {
                                 Ok(rtt) => {
@@ -2916,16 +2893,7 @@ async fn run_wireguard_tunnel(
         .map_err(|_| AetherError::Other("invalid ipv4".into()))?;
 
     log::info!("[*] validating WireGuard tunnel with {peer} (handshake + data-plane) before serving socks5...");
-    let (_, session) = wireguard::verify_endpoint_keep_session(
-        peer,
-        private_key,
-        peer_public,
-        identity.client_id,
-        ipv4,
-        &aethernoize,
-        wg_tunnel_validate_timeout(),
-        Some(wg_keepalive_secs()),
-    )
+    let (_, session) = wireguard::verify_endpoint_keep_session(&wireguard::Probe { peer: peer, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: &aethernoize, keepalive: Some(wg_keepalive_secs()) }, wg_tunnel_validate_timeout())
     .await
     .map_err(|e| AetherError::Other(format!("tunnel failed validation: {e}")))?;
     log::info!("[+] wireguard tunnel validated (end-to-end data confirmed); serving socks5");
@@ -3005,7 +2973,7 @@ fn http_proxy_listen() -> Option<SocketAddr> {
 async fn bind_http_proxy() -> Result<Option<tokio::net::TcpListener>> {
     match http_proxy_listen() {
         Some(listen) => Ok(Some(
-            socks::bind_listener("http proxy", listen, "--http-proxy").await?,
+            embedded_socks::bind_listener("http proxy", listen, "--http-proxy").await?,
         )),
         None => Ok(None),
     }
@@ -3214,10 +3182,10 @@ async fn gool_inner_identity(
         return Ok(identity);
     }
 
-    let listener = socks::bind_listener("socks5", "127.0.0.1:0".parse().unwrap(), "--bind").await?;
+    let listener = embedded_socks::bind_listener("socks5", "127.0.0.1:0".parse().unwrap(), "--bind").await?;
     let through = listener.local_addr()?;
     let stack = outer.clone();
-    let socks_task = tokio::spawn(async move { socks::serve(listener, stack).await });
+    let socks_task = tokio::spawn(async move { embedded_socks::serve(listener, stack).await });
     let _socks_guard = TaskGuard(vec![socks_task.abort_handle()]);
 
     log::info!("[*] registering the gool wireguard identity through the masque tunnel");
@@ -3908,11 +3876,11 @@ mod tests {
         .expect("a stack");
         let (broken, mut breaks) = tokio::sync::mpsc::unbounded_channel::<AetherError>();
         let listeners = Listeners {
-            socks: socks::bind_listener("socks5", "127.0.0.1:0".parse().unwrap(), "--bind")
+            socks: embedded_socks::bind_listener("socks5", "127.0.0.1:0".parse().unwrap(), "--bind")
                 .await
                 .unwrap(),
             http: Some(
-                socks::bind_listener("http proxy", "127.0.0.1:0".parse().unwrap(), "--http-proxy")
+                embedded_socks::bind_listener("http proxy", "127.0.0.1:0".parse().unwrap(), "--http-proxy")
                     .await
                     .unwrap(),
             ),
@@ -3927,7 +3895,7 @@ mod tests {
                 never = listeners.serve(&stack) => match never {},
                 () = async {
                     assert!(
-                        socks::answers(socks_at, std::time::Duration::from_secs(2)).await,
+                        embedded_socks::answers(socks_at, std::time::Duration::from_secs(2)).await,
                         "tunnel {tunnel}: the socks5 server"
                     );
                     assert!(http_answers(http_at).await, "tunnel {tunnel}: the http proxy");
@@ -3937,7 +3905,7 @@ mod tests {
             // socks5 one says nothing until the next tunnel serves it.
             assert!(std::net::TcpListener::bind(socks_at).is_err());
             assert!(std::net::TcpListener::bind(http_at).is_err());
-            assert!(!socks::answers(socks_at, std::time::Duration::from_millis(300)).await);
+            assert!(!embedded_socks::answers(socks_at, std::time::Duration::from_millis(300)).await);
         }
         // Neither listener broke, so nothing would end the core.
         assert!(breaks.try_recv().is_err());
@@ -3947,11 +3915,11 @@ mod tests {
     async fn tor_or_psiphon_alone_keeps_the_socks5_listener_and_frees_the_http_proxy() {
         let (broken, _breaks) = tokio::sync::mpsc::unbounded_channel::<AetherError>();
         let listeners = Listeners {
-            socks: socks::bind_listener("socks5", "127.0.0.1:0".parse().unwrap(), "--bind")
+            socks: embedded_socks::bind_listener("socks5", "127.0.0.1:0".parse().unwrap(), "--bind")
                 .await
                 .unwrap(),
             http: Some(
-                socks::bind_listener("http proxy", "127.0.0.1:0".parse().unwrap(), "--http-proxy")
+                embedded_socks::bind_listener("http proxy", "127.0.0.1:0".parse().unwrap(), "--http-proxy")
                     .await
                     .unwrap(),
             ),
@@ -4281,7 +4249,7 @@ mod tests {
                 local_ipv4: std::net::Ipv4Addr::LOCALHOST,
                 quiet: true,
                 max_datagram: inner.datagram,
-                version_bait: inner.version_bait,
+                opener: opener::Opener::NONE,
             };
             assert!(
                 cfg.datagram_budget() >= quic::MIN_INITIAL_BUDGET,
@@ -5100,7 +5068,7 @@ pub struct EmbeddedConfig {
     /// Carried here rather than derived from [`Self::listen`]: whether a
     /// password is demanded is the caller's decision, and a listener on the
     /// local network is a deliberate one either way.
-    pub access: socks::Access,
+    pub access: embedded_socks::Access,
 }
 
 impl EmbeddedConfig {
@@ -5623,9 +5591,9 @@ async fn select_embedded_wg_peer(
         log::warn!("[-] custom endpoint {peer} failed; falling back to automatic discovery");
     }
 
-    if let Some(cached) = lastconn::load(&lastconn_path(config_path)) {
+    if let Some(cached) = embedded_lastconn::load(&lastconn_path(config_path)) {
         if cached.applies_to(&attempt_proof("wg")) {
-            for peer in lastconn::usable_peers(&cached, lastconn::CARRIER_WIREGUARD) {
+            for peer in embedded_lastconn::usable_peers(&cached, embedded_lastconn::CARRIER_WIREGUARD) {
                 let profile = aethernoize::from_profile(&cached.profile);
                 if verify_wg_peer(identity, peer, &profile).await.is_ok() {
                     log::info!("[+] cached WireGuard endpoint {peer} still works");
@@ -5656,16 +5624,7 @@ async fn verify_wg_peer(
         .ipv4
         .parse()
         .map_err(|_| AetherError::Other("invalid ipv4".into()))?;
-    wireguard::verify_endpoint(
-        peer,
-        private_key,
-        peer_public,
-        identity.client_id,
-        ipv4,
-        profile,
-        std::time::Duration::from_secs(8),
-        None,
-    )
+    wireguard::verify_endpoint(&wireguard::Probe { peer: peer, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: profile, keepalive: None }, std::time::Duration::from_secs(8))
     .await
 }
 
@@ -5722,9 +5681,9 @@ pub async fn run_embedded(
     endpoint: EmbeddedEndpoint,
     mut ready: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<()> {
-    // Before any listener is bound. Every tunnel below reaches socks::serve by
+    // Before any listener is bound. Every tunnel below reaches embedded_socks::serve by
     // its own path, and none of them carries this.
-    socks::configure_access(config.access.clone());
+    embedded_socks::configure_access(config.access.clone());
 
     let peer = config
         .peer
@@ -5745,7 +5704,7 @@ pub async fn run_embedded(
         let ready = record_on_ready(
             lastconn_path(&config_path),
             peer,
-            lastconn::Proof {
+            embedded_lastconn::Proof {
                 profile: name.clone(),
                 ..attempt_proof("wg")
             },
@@ -6000,8 +5959,8 @@ async fn run_warp_in_warp_embedded(
             // Bound out here rather than inside the task, so that a port
             // already in use is an error this call returns instead of one that
             // disappears into a spawned future. bind_listener also says why.
-            let listener = socks::bind_listener("socks5", listen, "--bind").await?;
-            tokio::spawn(async move { socks::serve(listener, stack).await })
+            let listener = embedded_socks::bind_listener("socks5", listen, "--bind").await?;
+            tokio::spawn(async move { embedded_socks::serve(listener, stack).await })
         }
         EmbeddedEndpoint::Tun {
             mut device_to_tunnel,
@@ -6136,16 +6095,7 @@ async fn run_wireguard_tunnel_embedded(
         .map_err(|_| AetherError::Other("invalid ipv4".into()))?;
 
     log::info!("[*] validating WireGuard tunnel with {peer} (handshake + data-plane)...");
-    let (_, session) = wireguard::verify_endpoint_keep_session(
-        peer,
-        private_key,
-        peer_public,
-        identity.client_id,
-        ipv4,
-        &aethernoize,
-        wg_tunnel_validate_timeout(),
-        Some(wg_keepalive_secs()),
-    )
+    let (_, session) = wireguard::verify_endpoint_keep_session(&wireguard::Probe { peer: peer, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: &aethernoize, keepalive: Some(wg_keepalive_secs()) }, wg_tunnel_validate_timeout())
     .await
     .map_err(|error| AetherError::Other(format!("tunnel failed validation: {error}")))?;
     log::info!("[+] wireguard tunnel validated (end-to-end data confirmed)");
@@ -6178,8 +6128,8 @@ async fn run_wireguard_tunnel_embedded(
             // Bound out here rather than inside the task, so that a port
             // already in use is an error this call returns instead of one that
             // disappears into a spawned future. bind_listener also says why.
-            let listener = socks::bind_listener("socks5", listen, "--bind").await?;
-            tokio::spawn(async move { socks::serve(listener, stack).await })
+            let listener = embedded_socks::bind_listener("socks5", listen, "--bind").await?;
+            tokio::spawn(async move { embedded_socks::serve(listener, stack).await })
         }
         EmbeddedEndpoint::Tun {
             mut device_to_tunnel,
@@ -6249,12 +6199,12 @@ async fn select_embedded_peer(
         }
     }
 
-    if let Some(cached) = lastconn::load(&lastconn_path(config_path)) {
+    if let Some(cached) = embedded_lastconn::load(&lastconn_path(config_path)) {
         // Only when it was earned by the attempt being made now. A gateway that
         // answered over TCP says nothing about a QUIC attempt, and leading with
         // it costs a check at the front of every connect.
         if cached.applies_to(&attempt_proof(masque_framing())) {
-            for peer in lastconn::usable_peers(&cached, masque_carrier()) {
+            for peer in embedded_lastconn::usable_peers(&cached, masque_carrier()) {
                 if quick_verify_masque_peer(identity, peer, tls::session_ech()).await {
                     return Ok(peer);
                 }
@@ -6466,7 +6416,7 @@ async fn run_masque_tunnel_embedded(
         // The QUIC v2 version-negotiation bait that goes out ahead of the real
         // handshake. Gated again at run time, so this is the setting rather
         // than the decision.
-        version_bait: shape.version_bait,
+        opener: if shape.version_bait { opener::current()? } else { opener::Opener::NONE },
     };
 
     let quic::Channels {
@@ -6491,10 +6441,7 @@ async fn run_masque_tunnel_embedded(
             local_ipv4: parse_local_v4(&identity.ipv4),
             quiet: false,
             pin_endpoint: true,
-            expected_pins: consts::masque_pins()
-                .iter()
-                .map(|pin| pin.to_vec())
-                .collect(),
+            expected_pins: consts::MASQUE_PINS,
             ech_config_list: ech.clone(),
         };
         log::info!(
@@ -6589,8 +6536,8 @@ async fn run_masque_tunnel_embedded(
                     }
                 }
             });
-            let listener = socks::bind_listener("socks5", listen, "--bind").await?;
-            tokio::spawn(async move { socks::serve(listener, stack).await })
+            let listener = embedded_socks::bind_listener("socks5", listen, "--bind").await?;
+            tokio::spawn(async move { embedded_socks::serve(listener, stack).await })
         }
         EmbeddedEndpoint::Tun {
             mut device_to_tunnel,
@@ -6979,8 +6926,8 @@ pub async fn ech_policy_satisfied() -> Result<()> {
 ///
 /// Built from what the engine is actually about to do, so a remembered endpoint
 /// can be judged against it rather than offered to every attempt regardless.
-fn attempt_proof(transport: &str) -> lastconn::Proof {
-    lastconn::Proof {
+fn attempt_proof(transport: &str) -> embedded_lastconn::Proof {
+    embedded_lastconn::Proof {
         transport: transport.to_string(),
         profile: std::env::var("AETHER_NOIZE").unwrap_or_else(|_| "firewall".to_string()),
         fragment_tls: std::env::var("AETHER_MASQUE_H2_FRAGMENT").is_ok(),
@@ -7010,7 +6957,7 @@ fn masque_framing() -> &'static str {
 fn record_on_ready(
     path: String,
     peer: SocketAddr,
-    proof: lastconn::Proof,
+    proof: embedded_lastconn::Proof,
     onward: &mut Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Option<tokio::sync::oneshot::Sender<()>> {
     let forward = onward.take();
@@ -7021,7 +6968,7 @@ fn record_on_ready(
         if rx.await.is_err() {
             return;
         }
-        lastconn::save(&path, &peer.to_string(), &proof);
+        embedded_lastconn::save(&path, &peer.to_string(), &proof);
         log::debug!("[+] remembered {peer} as an endpoint that carried traffic");
         if let Some(tx) = forward {
             let _ = tx.send(());
@@ -7089,7 +7036,7 @@ async fn masque_probe(
     ip: prober::IpScan,
 ) -> Result<prober::MasqueProbe> {
     Ok(prober::MasqueProbe {
-        sni: quic::masque_sni()?,
+        guises: prober::guises()?.into(),
         authority: quic::default_authority().to_string(),
         path: quic::default_path().to_string(),
         cert_pem: std::sync::Arc::from(identity.cert_pem.clone()),
@@ -7109,6 +7056,7 @@ async fn verify_params_for_test(
     peer: SocketAddr,
 ) -> quic::VerifyParams {
     quic::VerifyParams {
+        opener: opener::current().expect("valid test opener"),
         peer,
         sni: quic::masque_sni().expect("valid test SNI"),
         authority: quic::default_authority().to_string(),
@@ -7135,6 +7083,7 @@ async fn verify_masque_peer_with_ech(
     ech: Option<Vec<u8>>,
 ) -> Result<std::time::Duration> {
     let vp = quic::VerifyParams {
+        opener: opener::current()?,
         peer,
         sni: quic::masque_sni()?,
         authority: quic::default_authority().to_string(),
@@ -7158,7 +7107,7 @@ async fn verify_masque_peer_with_ech(
             local_ipv4: parse_local_v4(&identity.ipv4),
             quiet: true,
             pin_endpoint: true,
-            expected_pins: consts::masque_pins().iter().map(|p| p.to_vec()).collect(),
+            expected_pins: consts::MASQUE_PINS,
             ech_config_list: ech,
         };
         return masque_h2::verify_h2(&cfg, std::time::Duration::from_secs(5))
@@ -7345,16 +7294,7 @@ async fn hunt_wg_anchors(
     wg_prober::begin_probe_pass();
     let stream =
         futures::stream::iter(probes.into_iter().map(|(peer, name, profile)| async move {
-            let reached = match wireguard::verify_endpoint(
-                peer,
-                private_key,
-                peer_public,
-                identity.client_id,
-                local_ipv4,
-                profile,
-                ANCHOR_PROBE_TIMEOUT,
-                None,
-            )
+            let reached = match wireguard::verify_endpoint(&wireguard::Probe { peer: peer, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: local_ipv4, aethernoize: profile, keepalive: None }, ANCHOR_PROBE_TIMEOUT)
             .await
             {
                 Ok(_) => true,
@@ -7500,16 +7440,7 @@ async fn establish_wg_channels(
     };
 
     log::info!("[*] [{label}] validating WireGuard tunnel with {peer} (handshake + data-plane)...");
-    let (_, session) = wireguard::verify_endpoint_keep_session(
-        peer,
-        private_key,
-        peer_public,
-        identity.client_id,
-        ipv4,
-        &profile,
-        wg_tunnel_validate_timeout(),
-        Some(keepalive),
-    )
+    let (_, session) = wireguard::verify_endpoint_keep_session(&wireguard::Probe { peer: peer, private_key: private_key, peer_public: peer_public, client_id: identity.client_id, local_ipv4: ipv4, aethernoize: &profile, keepalive: Some(keepalive) }, wg_tunnel_validate_timeout())
     .await
     .map_err(|e| AetherError::Other(format!("[{label}] tunnel failed validation: {e}")))?;
     log::info!("[+] [{label}] wireguard tunnel validated (end-to-end data confirmed)");
@@ -8145,7 +8076,7 @@ device_id = \"dev-shared\"
             peer_fallback: false,
             scan_mode: "balanced".to_string(),
             ip_scan: "v4".to_string(),
-            access: socks::Access::default(),
+            access: embedded_socks::Access::default(),
         };
         let devices = provision_embedded(&config).await.unwrap();
 
@@ -8406,19 +8337,10 @@ mod enrollment_tests {
     const ANCHOR: &str = "162.159.192.1:2408";
 
     async fn shakes_hands(identity: &account::Identity) -> Result<Duration> {
-        wireguard::verify_endpoint(
-            ANCHOR.parse().unwrap(),
-            identity.wg_private_key,
-            identity.wg_peer_public_key,
-            identity.client_id,
-            identity
+        wireguard::verify_endpoint(&wireguard::Probe { peer: ANCHOR.parse().unwrap(), private_key: identity.wg_private_key, peer_public: identity.wg_peer_public_key, client_id: identity.client_id, local_ipv4: identity
                 .ipv4
                 .parse()
-                .map_err(|_| AetherError::Other("invalid ipv4".into()))?,
-            &aethernoize::AetherNoizeConfig::off(),
-            Duration::from_secs(6),
-            None,
-        )
+                .map_err(|_| AetherError::Other("invalid ipv4".into()))?, aethernoize: &aethernoize::AetherNoizeConfig::off(), keepalive: None }, Duration::from_secs(6))
         .await
     }
 
@@ -8558,16 +8480,7 @@ mod enrollment_tests {
             for seed in wireguard::wg_seeds_v4().iter().take(4) {
                 for port in wireguard::WG_PORTS.iter().copied().take(2) {
                     let peer: SocketAddr = format!("{seed}:{port}").parse().unwrap();
-                    let result = wireguard::verify_endpoint(
-                        peer,
-                        identity.wg_private_key,
-                        identity.wg_peer_public_key,
-                        identity.client_id,
-                        identity.ipv4.parse().expect("ipv4"),
-                        profile,
-                        std::time::Duration::from_secs(4),
-                        None,
-                    )
+                    let result = wireguard::verify_endpoint(&wireguard::Probe { peer: peer, private_key: identity.wg_private_key, peer_public: identity.wg_peer_public_key, client_id: identity.client_id, local_ipv4: identity.ipv4.parse().expect("ipv4"), aethernoize: profile, keepalive: None }, std::time::Duration::from_secs(4))
                     .await;
                     match result {
                         Ok(rtt) => {
@@ -8890,7 +8803,7 @@ mod masque_reachability_tests {
                     local_ipv4: parse_local_v4(&identity.ipv4),
                     quiet: true,
                     pin_endpoint: pinned,
-                    expected_pins: consts::masque_pins().iter().map(|p| p.to_vec()).collect(),
+                    expected_pins: consts::MASQUE_PINS,
                     ech_config_list: None,
                 };
                 match masque_h2::verify_h2(&cfg, Duration::from_secs(6)).await {
@@ -8906,6 +8819,7 @@ mod masque_reachability_tests {
         );
         for target in targets {
             let vp = quic::VerifyParams {
+                opener: opener::Opener::NONE,
                 peer: target.parse().unwrap(),
                 sni: consts::CONNECT_SNI.to_string(),
                 authority: quic::default_authority().to_string(),

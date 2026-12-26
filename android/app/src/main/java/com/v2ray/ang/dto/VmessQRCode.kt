@@ -15,9 +15,16 @@ data class VmessQRCode(
     var tls: String = "",
     var sni: String = "",
     var alpn: String = "",
+    var ech: String = "",
     var fp: String = "",
     var insecure: String = "",
     var vcn: String = "",
     var pcs: String = "",
-    var cs: String = ""
+    var cs: String = "",
+    var mode: String = "",
+    var extra: String = "",
+    var fm: String = "",
+    var mtu: String = "",
+    var tti: String = "",
+    var browserDialer: String = ""
 )

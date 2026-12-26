@@ -15,6 +15,11 @@ class Ikev2FmtTest {
     @Test(expected = IllegalArgumentException::class) fun rejectsMissingPassword() {
         Ikev2Fmt.parse("ikev2://alice@example.com")
     }
+    @Test fun roundTripPreservesOptionalCertificate() {
+        val profile = Ikev2Fmt.parse("ikev2://alice:password@example.com?ca=YWJj%2B%2F%3D")
+        val restored = Ikev2Fmt.parse("ikev2://" + Ikev2Fmt.toUri(profile))
+        assertEquals("YWJj+/=", restored.nativeConfig)
+    }
     @Test(expected = IllegalArgumentException::class) fun rejectsUnsupportedPort() {
         Ikev2Fmt.parse("ikev2://alice:password@example.com:443")
     }

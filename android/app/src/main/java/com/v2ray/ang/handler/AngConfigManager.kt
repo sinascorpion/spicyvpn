@@ -57,6 +57,12 @@ object AngConfigManager {
             EConfigType.AMNEZIAWG.protocolScheme to AmneziaWgFmt::parse,
             EConfigType.DNSTT.protocolScheme to DnsttFmt::parse,
             EConfigType.AETHER.protocolScheme to AetherFmt::parse,
+            EConfigType.FIREFOX.protocolScheme to { link ->
+                if (link != "firefox://local") null else ProfileItem.create(EConfigType.FIREFOX).apply {
+                    remarks = "Firefox"
+                    server = "127.0.0.1"
+                }
+            },
             EConfigType.MIHOMO.protocolScheme to com.v2ray.ang.fmt.MihomoFmt::parse,
             EConfigType.MASTERDNS.protocolScheme to com.v2ray.ang.fmt.NativeDnsFmt::parse,
             EConfigType.STORMDNS.protocolScheme to com.v2ray.ang.fmt.NativeDnsFmt::parse,
@@ -180,6 +186,7 @@ object AngConfigManager {
                 EConfigType.TROJAN -> TrojanFmt.toUri(config)
                 EConfigType.WIREGUARD -> WireguardFmt.toUri(config)
                 EConfigType.AETHER -> "connect#${Utils.encodeURIComponent(config.remarks)}"
+                EConfigType.FIREFOX -> "local"
                 EConfigType.OPENCONNECT -> com.v2ray.ang.fmt.OpenConnectFmt.toUri(config)
                 EConfigType.IKEV2 -> com.v2ray.ang.fmt.Ikev2Fmt.toUri(config)
                 EConfigType.MIHOMO -> Utils.encode(config.nativeConfig.orEmpty()) + "#" + Utils.encodeURIComponent(config.remarks)

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ss_plugin_label">SIP002 外掛（選填）</string>
+    <string name="ss_uot_label">透過 TCP 傳輸 UDP</string>
+    <string name="ss_mux_label">多工傳輸</string>
+    <string name="ss_plugin_invalid">不支援此外掛或傳輸組合</string>
+</resources>

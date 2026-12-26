@@ -52,13 +52,23 @@ object VmessFmt : FmtBase() {
         config.method =
             if (TextUtils.isEmpty(vmessQRCode.scy)) AppConfig.DEFAULT_SECURITY else vmessQRCode.scy
 
-        config.network = vmessQRCode.net
+        config.network = when(vmessQRCode.net) {
+            "raw" -> NetworkType.TCP.type
+            "splithttp" -> NetworkType.XHTTP.type
+            else -> vmessQRCode.net
+        }
         if (config.network.isNullOrEmpty()) {
             config.network = NetworkType.TCP.type
         }
         config.headerType = vmessQRCode.type
         config.host = vmessQRCode.host
         config.path = vmessQRCode.path
+        config.kcpMtu = vmessQRCode.mtu?.toIntOrNull()
+        config.kcpTti = vmessQRCode.tti?.toIntOrNull()
+        config.xhttpMode = vmessQRCode.mode
+        config.xhttpExtra = vmessQRCode.extra
+        config.finalMask = vmessQRCode.fm
+        config.browserDialerMode = vmessQRCode.browserDialer
 
         when (NetworkType.fromString(config.network)) {
             NetworkType.KCP -> {
@@ -71,7 +81,7 @@ object VmessFmt : FmtBase() {
 //            }
 
             NetworkType.GRPC -> {
-                config.mode = vmessQRCode.type
+                config.mode = vmessQRCode.mode?.takeIf { it.isNotBlank() } ?: vmessQRCode.type
                 config.serviceName = vmessQRCode.path
                 config.authority = vmessQRCode.host
             }
@@ -84,6 +94,7 @@ object VmessFmt : FmtBase() {
         config.fingerPrint = vmessQRCode.fp
         config.cipherSuites = vmessQRCode.cs
         config.alpn = vmessQRCode.alpn
+        config.echConfigList = vmessQRCode.ech
         config.insecure = when (vmessQRCode.insecure) {
             "1" -> true
             "0" -> false
@@ -130,17 +141,18 @@ object VmessFmt : FmtBase() {
                 vmessQRCode.host = config.authority.orEmpty()
             }
 
-            else -> {}
+            else -> {
+                config.host?.nullIfBlank()?.let { vmessQRCode.host = it }
+                config.path?.nullIfBlank()?.let { vmessQRCode.path = it }
+            }
         }
-
-        config.host?.nullIfBlank()?.let { vmessQRCode.host = it }
-        config.path?.nullIfBlank()?.let { vmessQRCode.path = it }
 
         vmessQRCode.tls = config.security.orEmpty()
         vmessQRCode.sni = config.sni.orEmpty()
         vmessQRCode.fp = config.fingerPrint.orEmpty()
         vmessQRCode.cs = config.cipherSuites.orEmpty()
         vmessQRCode.alpn = config.alpn.orEmpty()
+        vmessQRCode.ech = config.echConfigList.orEmpty()
         vmessQRCode.insecure = when (config.insecure) {
             true -> "1"
             false -> "0"
@@ -148,6 +160,12 @@ object VmessFmt : FmtBase() {
         }
         vmessQRCode.vcn = config.verifyPeerCertByName.orEmpty()
         vmessQRCode.pcs = config.pinnedCA256.orEmpty()
+        vmessQRCode.mode = if(config.network == NetworkType.GRPC.type) config.mode.orEmpty() else config.xhttpMode.orEmpty()
+        vmessQRCode.extra = config.xhttpExtra.orEmpty()
+        vmessQRCode.fm = config.finalMask.orEmpty()
+        vmessQRCode.mtu = config.kcpMtu?.toString().orEmpty()
+        vmessQRCode.tti = config.kcpTti?.toString().orEmpty()
+        vmessQRCode.browserDialer = config.browserDialerMode.orEmpty()
 
         val json = JsonUtil.toJson(vmessQRCode)
         return Utils.encode(json)

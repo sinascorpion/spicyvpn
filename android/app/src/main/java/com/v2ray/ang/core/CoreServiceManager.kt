@@ -396,7 +396,7 @@ object CoreServiceManager {
         mFilter.addAction(Intent.ACTION_SCREEN_OFF)
         mFilter.addAction(Intent.ACTION_USER_PRESENT)
         ContextCompat.registerReceiver(service, mMsgReceive, mFilter, Utils.receiverFlags())
-        if (com.v2ray.ang.tunnel.TunnelBridgeManager.requiresTunnel(config.configType)) {
+        if (com.v2ray.ang.tunnel.TunnelBridgeManager.requiresTunnel(config)) {
             com.v2ray.ang.tunnel.TunnelBridgeManager.startTunnel(config, service)
         }
         check(startEpoch.get() == epoch) { "Connection start was cancelled" }

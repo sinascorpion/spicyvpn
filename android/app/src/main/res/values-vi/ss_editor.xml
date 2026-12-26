@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ss_plugin_label">Plugin SIP002 (tùy chọn)</string>
+    <string name="ss_uot_label">UDP qua TCP</string>
+    <string name="ss_mux_label">Ghép kênh</string>
+    <string name="ss_plugin_invalid">Plugin hoặc tổ hợp giao thức truyền tải không được hỗ trợ</string>
+</resources>

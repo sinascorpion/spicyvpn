@@ -33,8 +33,8 @@ android {
         applicationId = "com.v2ray.ang"
         minSdk = 26
         targetSdk = 37
-        versionCode = 885
-        versionName = "2.4.6"
+        versionCode = 888
+        versionName = "2.4.9"
         multiDexEnabled = true
 
         val abiFilterList = (properties["ABI_FILTERS"] as? String)?.split(';')
@@ -263,7 +263,7 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     implementation("com.google.android.gms:play-services-ads:23.0.0")
-    implementation("com.github.mwiede:jsch:2.28.8")
+    implementation("com.github.mwiede:jsch:2.28.9")
     implementation("org.yaml:snakeyaml:2.4")
 }
 

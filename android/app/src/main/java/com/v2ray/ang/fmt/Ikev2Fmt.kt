@@ -18,10 +18,13 @@ object Ikev2Fmt : FmtBase() {
             password = credentials.getOrNull(1)?.let(Utils::decodeURIComponent)
             require(!username.isNullOrBlank() && !password.isNullOrBlank()) { "IKEv2 username and password are required" }
             sni = query["identity"] ?: username
+            nativeConfig = query["ca"]?.takeIf { it.isNotBlank() }
             remarks = Utils.decodeURIComponent(uri.rawFragment.orEmpty()).ifBlank { "IKEv2" }
         }
     }
     fun toUri(profile: ProfileItem): String = Utils.encodeURIComponent(profile.username.orEmpty()) + ":" +
         Utils.encodeURIComponent(profile.password.orEmpty()) + "@" + profile.server.orEmpty().let { if (it.contains(':')) "[$it]" else it } +
-        "?identity=" + Utils.encodeURIComponent(profile.sni ?: profile.username.orEmpty()) + "#" + Utils.encodeURIComponent(profile.remarks)
+        "?identity=" + Utils.encodeURIComponent(profile.sni ?: profile.username.orEmpty()) +
+        (profile.nativeConfig?.takeIf { it.isNotBlank() }?.let { "&ca=" + Utils.encodeURIComponent(it) } ?: "") +
+        "#" + Utils.encodeURIComponent(profile.remarks)
 }

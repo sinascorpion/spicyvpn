@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tor_settings_title">Tor 设置</string>
+    <string name="tor_unreachable">无法连接</string>
+    <string name="tor_broker_latency">中介服务器 TCP 延迟：%1$d 毫秒</string>
+    <string name="tor_testing">正在测试…</string>
+    <string name="tor_test_broker">测试中介服务器连接</string>
+    <string name="tor_custom_bridges">自定义网桥（可选）</string>
+    <string name="tor_invalid_bridge">所有网桥必须使用同一种受支持的传输方式。</string>
+    <string name="tor_save">保存</string>
+    <string name="tor_cancel">取消</string>
+</resources>

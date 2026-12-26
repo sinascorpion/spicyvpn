@@ -1,7 +1,7 @@
 {
   "name": "spicyvpn-desktop",
   "productName": "SpicyVPN",
-  "version": "2.4.6",
+  "version": "2.4.9",
   "private": true,
   "description": "SpicyVPN desktop connection client",
   "author": "SpicyVPN",
@@ -16,7 +16,9 @@
     "dist": "electron-builder --publish never"
   },
   "dependencies": {
+    "flag-icons": "^7.6.0",
     "js-yaml": "5.5.0",
+    "jsqr": "1.4.0",
     "lucide": "^0.468.0",
     "qrcode": "^1.5.4",
     "socks": "^2.8.11",
@@ -31,7 +33,14 @@
   },
   "build": {
     "icon": "assets/logo.png",
-    "publish": [{ "provider": "github", "owner": "sinascorpion", "repo": "spicyvpn", "releaseType": "draft" }],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "sinascorpion",
+        "repo": "spicyvpn",
+        "releaseType": "draft"
+      }
+    ],
     "appId": "com.vpn.spicy.desktop",
     "asar": true,
     "directories": {
@@ -40,6 +49,7 @@
     "files": [
       "main.cjs",
       "preload.cjs",
+      "snip-preload.cjs",
       "lib/**",
       "ui/**",
       "assets/**",

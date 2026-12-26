@@ -25,6 +25,7 @@ enum class EConfigType(val value: Int, val protocolScheme: String) {
     STORMDNS(18, "stormdns://"),
     OPENCONNECT(19, "openconnect://"),
     IKEV2(20, "ikev2://"),
+    FIREFOX(21, "firefox://"),
     POLICYGROUP(101, AppConfig.CUSTOM),
     PROXYCHAIN(102, AppConfig.CUSTOM);
 

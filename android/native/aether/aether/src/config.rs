@@ -6,6 +6,38 @@ use serde::{Deserialize, Serialize};
 use crate::account::Identity;
 use crate::error::{AetherError, Result};
 
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config field {field} is not valid base64: {reason}")]
+    NotBase64 { field: String, reason: String },
+    #[error("config field {field} must decode to {expected} bytes, found {found}")]
+    WrongLength {
+        field: String,
+        expected: usize,
+        found: usize,
+    },
+    #[error("{reason}; {}", remedy(.path, .moved.as_deref()))]
+    Damaged {
+        reason: String,
+        path: String,
+        moved: Option<std::path::PathBuf>,
+    },
+    #[error("config encode: {0}")]
+    Encode(String),
+    #[error("config parse: {0}")]
+    Parse(String),
+}
+
+fn remedy(path: &str, moved: Option<&Path>) -> String {
+    match moved {
+        Some(target) => format!(
+            "the damaged file was moved to {} so a fresh identity can be provisioned",
+            target.display()
+        ),
+        None => format!("delete {path} to provision a fresh identity"),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedIdentity {
     pub device_id: String,
@@ -55,14 +87,18 @@ fn decode_fixed<const N: usize>(field: &str, value: &str) -> Result<[u8; N]> {
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(value)
         .map_err(|e| {
-            AetherError::Other(format!("config field {field} is not valid base64: {e}"))
+            AetherError::from(ConfigError::NotBase64 {
+                field: field.to_string(),
+                reason: e.to_string(),
+            })
         })?;
 
     if decoded.len() != N {
-        return Err(AetherError::Other(format!(
-            "config field {field} must decode to {N} bytes, found {}",
-            decoded.len()
-        )));
+        return Err(AetherError::from(ConfigError::WrongLength {
+            field: field.to_string(),
+            expected: N,
+            found: decoded.len(),
+        }));
     }
 
     let mut out = [0u8; N];
@@ -120,27 +156,6 @@ fn quarantine(path: &str) -> Option<PathBuf> {
     }
 }
 
-/// Reads an identity out of text, without a file behind it.
-///
-/// Import needs exactly the checks [`load`] makes -- the file parses, and the
-/// keys inside it are the right shape -- but on something the user handed us,
-/// before it is allowed anywhere near the identity in use. Sharing the parser
-/// is what stops the two drifting into disagreeing about what is valid.
-pub fn parse(text: &str) -> Result<Identity> {
-    let persisted: PersistedIdentity = toml::from_str(text)
-        .map_err(|e| AetherError::Other(format!("this is not a WhiteAesther identity: {e}")))?;
-    Identity::try_from(persisted)
-        .map_err(|e| AetherError::Other(format!("this identity is not usable: {e}")))
-}
-
-/// Writes an identity that came from somewhere else.
-///
-/// Same private permissions as one we provisioned, because it is the same
-/// secret: anyone holding it can present as this device.
-pub fn write_identity(path: &str, identity: &Identity) -> Result<()> {
-    save(path, identity)
-}
-
 pub fn load(path: &str) -> Result<Option<Identity>> {
     if !Path::new(path).exists() {
         return Ok(None);
@@ -152,13 +167,12 @@ pub fn load(path: &str) -> Result<Option<Identity>> {
         Ok(value) => value,
         Err(e) => {
             let moved = quarantine(path);
-            return Err(AetherError::Other(match moved {
-                Some(target) => format!(
-                    "config parse: {e}; the damaged file was moved to {} so a fresh identity can be provisioned",
-                    target.display()
-                ),
-                None => format!("config parse: {e}; delete {path} to provision a fresh identity"),
-            }));
+            return Err(ConfigError::Damaged {
+                reason: format!("config parse: {e}"),
+                path: path.to_string(),
+                moved,
+            }
+            .into());
         }
     };
 
@@ -166,70 +180,70 @@ pub fn load(path: &str) -> Result<Option<Identity>> {
         Ok(identity) => Ok(Some(identity)),
         Err(e) => {
             let moved = quarantine(path);
-            Err(AetherError::Other(match moved {
-                Some(target) => format!(
-                    "{e}; the damaged file was moved to {} so a fresh identity can be provisioned",
-                    target.display()
-                ),
-                None => format!("{e}; delete {path} to provision a fresh identity"),
-            }))
+            Err(ConfigError::Damaged {
+                reason: e.to_string(),
+                path: path.to_string(),
+                moved,
+            }
+            .into())
         }
     }
 }
 
-/// Reads an identity file without judging it.
-///
-/// [`load`] sets aside anything it cannot parse, which is right for the file in
-/// use and wrong for a sweep across the directory: an identity's siblings
-/// include files that are not identities at all -- the last-connection cache
-/// sits beside them -- and quarantining one for failing to be something it
-/// never was would delete a working cache on every connect.
-///
-/// So this answers one question only, and answers `None` to everything else:
-/// is there an identity here, and which device is it.
-pub fn peek(path: &str) -> Option<Identity> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let persisted: PersistedIdentity = toml::from_str(&text).ok()?;
-    Identity::try_from(persisted).ok()
-}
-
-/// Writes a private file the way an identity has to be written: owner-only,
-/// atomically, and durably enough that a registration survives a power cut.
-///
-/// Shared with the identity store, which holds the same secrets under the same
-/// rules -- and whose whole purpose is that what it wrote is still there.
-pub(crate) fn write_private(path: &str, contents: &str) -> Result<()> {
-    let target = Path::new(path);
+pub(crate) fn write_private_file(target: &Path, contents: &str) -> std::io::Result<()> {
     let directory = target.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(dir) = directory {
         std::fs::create_dir_all(dir)?;
     }
 
-    let mut temporary = PathBuf::from(path);
+    let mut temporary = target.to_path_buf();
     let name = temporary
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "aether.toml".to_string());
-    temporary.set_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    temporary.set_file_name(format!(
+        ".{name}.{}.{:016x}.tmp",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
 
-    let outcome = (|| -> Result<()> {
+    let outcome = (|| -> std::io::Result<()> {
+        use std::io::Write;
+
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+
+        #[cfg(unix)]
         {
-            use std::io::Write;
-
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-
-            let mut file = options.open(&temporary)?;
-            file.write_all(contents.as_bytes())?;
-            file.flush()?;
-            file.sync_all()?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const GENERIC_WRITE: u32 = 0x4000_0000;
+            const WRITE_DAC: u32 = 0x0004_0000;
+            options.access_mode(GENERIC_WRITE | WRITE_DAC).share_mode(0);
+        }
+
+        let mut file = options.open(&temporary)?;
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            if let Err(e) = restrict_windows_acl_handle(file.as_raw_handle()) {
+                log::warn!(
+                    "[!] could not limit who may read {}: {e}; it is saved with the folder's permissions",
+                    temporary.display()
+                );
+            }
+        }
+
+        file.write_all(contents.as_bytes())?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
 
         #[cfg(unix)]
         {
@@ -238,24 +252,6 @@ pub(crate) fn write_private(path: &str, contents: &str) -> Result<()> {
         }
 
         std::fs::rename(&temporary, target)?;
-
-        // The rename itself, made durable. `sync_all` above puts the contents
-        // on the disk; it says nothing about the directory entry that points at
-        // them, so a phone that loses power here could come back to the old
-        // name or to none. That matters now rather than before, because this is
-        // what a registration is written with, and a registration that is not
-        // on disk has to be bought again from an allowance the address may have
-        // already spent.
-        //
-        // Best effort: a filesystem that will not open a directory for reading
-        // is not a reason to fail a write that has already landed.
-        #[cfg(unix)]
-        if let Some(dir) = directory {
-            if let Ok(handle) = std::fs::File::open(dir) {
-                let _ = handle.sync_all();
-            }
-        }
-
         Ok(())
     })();
 
@@ -266,18 +262,102 @@ pub(crate) fn write_private(path: &str, contents: &str) -> Result<()> {
     outcome
 }
 
-pub fn save(path: &str, identity: &Identity) -> Result<()> {
-    write_private(path, &to_text(identity)?)
+pub(crate) fn write_private(path: &str, contents: &str) -> Result<()> {
+    write_private_file(Path::new(path), contents).map_err(Into::into)
 }
 
-/// The on-disk form of an identity, as text.
-///
-/// Shared with export so what leaves the device is byte-for-byte what the
-/// engine would have written, and comes back through the same parser.
-pub fn to_text(identity: &Identity) -> Result<String> {
+#[cfg(windows)]
+fn restrict_windows_acl_handle(handle: *mut std::ffi::c_void) -> std::io::Result<()> {
+    use std::ffi::c_void;
+
+    const SDDL_REVISION_1: u32 = 1;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_sd: *const u16,
+            revision: u32,
+            sd_out: *mut *mut c_void,
+            sd_size: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorDacl(
+            sd: *mut c_void,
+            dacl_present: *mut i32,
+            dacl: *mut *mut c_void,
+            dacl_defaulted: *mut i32,
+        ) -> i32;
+        fn SetSecurityInfo(
+            handle: *mut c_void,
+            object_type: u32,
+            security_info: u32,
+            owner: *mut c_void,
+            group: *mut c_void,
+            dacl: *mut c_void,
+            sacl: *mut c_void,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(hmem: *mut c_void) -> *mut c_void;
+    }
+
+    let sddl: Vec<u16> = "D:PAI(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        ) == 0
+            || sd.is_null()
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let mut present: i32 = 0;
+        let mut defaulted: i32 = 0;
+        let mut dacl: *mut c_void = std::ptr::null_mut();
+        let result = if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
+        {
+            Err(std::io::Error::last_os_error())
+        } else if present == 0 || dacl.is_null() {
+            Err(std::io::Error::other("security descriptor has no DACL"))
+        } else {
+            let status = SetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            );
+            if status == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(status as i32))
+            }
+        };
+
+        let _ = LocalFree(sd);
+        result
+    }
+}
+
+pub fn save(path: &str, identity: &Identity) -> Result<()> {
     let persisted = PersistedIdentity::from(identity);
-    toml::to_string_pretty(&persisted)
-        .map_err(|e| AetherError::Other(format!("config encode: {e}")))
+    let text = toml::to_string_pretty(&persisted)
+        .map_err(|e| AetherError::from(ConfigError::Encode(e.to_string())))?;
+    write_private(path, &text)
 }
 
 pub fn save_masque_creds(
@@ -292,20 +372,40 @@ pub fn save_masque_creds(
 
     let text = std::fs::read_to_string(path)?;
     let mut persisted: PersistedIdentity =
-        toml::from_str(&text).map_err(|e| AetherError::Other(format!("config parse: {e}")))?;
+        toml::from_str(&text).map_err(|e| AetherError::from(ConfigError::Parse(e.to_string())))?;
 
     persisted.cert_pem = String::from_utf8_lossy(cert_pem).to_string();
     persisted.key_pem = String::from_utf8_lossy(key_pem).to_string();
     persisted.cert_issued_at = issued_at;
 
     let updated = toml::to_string_pretty(&persisted)
-        .map_err(|e| AetherError::Other(format!("config encode: {e}")))?;
+        .map_err(|e| AetherError::from(ConfigError::Encode(e.to_string())))?;
     write_private(path, &updated)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_file_says_what_became_of_it_as_before() {
+        let damaged = |moved: Option<&str>| {
+            AetherError::from(ConfigError::Damaged {
+                reason: "config parse: bad key".into(),
+                path: "aether.toml".into(),
+                moved: moved.map(std::path::PathBuf::from),
+            })
+            .detail()
+        };
+        assert_eq!(
+            damaged(None),
+            "config parse: bad key; delete aether.toml to provision a fresh identity"
+        );
+        assert_eq!(
+            damaged(Some("aether.toml.corrupt")),
+            "config parse: bad key; the damaged file was moved to aether.toml.corrupt so a fresh identity can be provisioned"
+        );
+    }
     use crate::account::Identity;
 
     fn scratch(name: &str) -> PathBuf {
@@ -534,4 +634,27 @@ wg_peer_public_key = \"AAAA\"
             & 0o777;
         assert_eq!(mode, 0o600);
     }
+}
+
+pub fn peek(path: &str) -> Option<Identity> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let persisted: PersistedIdentity = toml::from_str(&text).ok()?;
+    Identity::try_from(persisted).ok()
+}
+
+pub fn parse(text: &str) -> Result<Identity> {
+    let persisted: PersistedIdentity = toml::from_str(text)
+        .map_err(|e| AetherError::Other(format!("this is not a WhiteAesther identity: {e}")))?;
+    Identity::try_from(persisted)
+        .map_err(|e| AetherError::Other(format!("this identity is not usable: {e}")))
+}
+
+pub fn write_identity(path: &str, identity: &Identity) -> Result<()> {
+    save(path, identity)
+}
+
+pub fn to_text(identity: &Identity) -> Result<String> {
+    let persisted = PersistedIdentity::from(identity);
+    toml::to_string_pretty(&persisted)
+        .map_err(|e| AetherError::Other(format!("config encode: {e}")))
 }

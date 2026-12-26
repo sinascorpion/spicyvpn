@@ -28,6 +28,36 @@ import java.util.Base64 as JavaBase64
  * - Various encryption methods
  */
 class ShadowsocksFmtTest {
+    @Test
+    fun pluginTlsFalseIsNotTlsAndCannotBeMixedWithXrayTransport() {
+        val raw = "ss://YWVzLTEyOC1nY206cGFzcw@example.com:443?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Bhost%3Dexample.com%3Btls%3D0"
+        val profile = requireNotNull(ShadowsocksFmt.parse(raw))
+        assertTrue(profile.security.isNullOrBlank())
+        assertNull(ShadowsocksFmt.parseSip002(raw + "&type=ws&security=tls"))
+    }
+
+    @Test
+    fun duplicateIdentityIncludesNewTransportFields() {
+        val base = ProfileItem.create(EConfigType.SHADOWSOCKS).apply { server="example.com";serverPort="443";password="test" }
+        assertEquals(base, base.copy(remarks="Renamed"))
+        assertEquals(base.hashCode(),base.copy(remarks="Renamed").hashCode())
+        assertFalse(base==base.copy(ssPlugin="simple-obfs;obfs=http"))
+        assertFalse(base==base.copy(finalMask="{}"))
+        assertFalse(base==base.copy(echConfigList="test"))
+        assertFalse(base==base.copy(verifyPeerCertByName="example.net"))
+    }
+    @Test
+    fun websocketPluginSurvivesRoundTrip() {
+        val original = "ss://YWVzLTEyOC1nY206cGFzcw@example.com:443?plugin=v2ray-plugin%3Bmode%3Dwebsocket%3Bhost%3Dexample.com%3Bpath%3D%2Fws%3Btls%3Bmux%3D0#SS"
+        val profile = requireNotNull(ShadowsocksFmt.parse(original))
+        assertEquals("ws", profile.network)
+        assertEquals("tls", profile.security)
+        assertEquals("/ws", profile.path)
+        val restored = requireNotNull(ShadowsocksFmt.parse("ss://" + ShadowsocksFmt.toUri(profile)))
+        assertEquals(profile.network, restored.network)
+        assertEquals(profile.security, restored.security)
+        assertEquals(profile.path, restored.path)
+    }
 
     companion object {
         private const val SS_SCHEME = "ss://"

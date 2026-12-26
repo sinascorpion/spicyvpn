@@ -56,22 +56,27 @@ open class FmtBase {
      * @param queryParam the query parameters to use for populating the ProfileItem
      */
     fun getItemFormQuery(config: ProfileItem, queryParam: Map<String, String>) {
-        config.network = queryParam["type"] ?: NetworkType.TCP.type
+        config.network = when(queryParam["type"]) {
+            "raw" -> NetworkType.TCP.type
+            "splithttp" -> NetworkType.XHTTP.type
+            else -> queryParam["type"] ?: NetworkType.TCP.type
+        }
         config.headerType = queryParam["headerType"]
         config.host = queryParam["host"]
         config.path = queryParam["path"]
 
-        config.seed = queryParam["seed"]
+        config.seed = queryParam["seed"] ?: queryParam["path"]?.takeIf { config.network == NetworkType.KCP.type }
         config.kcpMtu = queryParam["mtu"]?.toIntOrNull()
         config.kcpTti = queryParam["tti"]?.toIntOrNull()
         config.quicSecurity = queryParam["quicSecurity"]
         config.quicKey = queryParam["key"]
         config.mode = queryParam["mode"]
-        config.serviceName = queryParam["serviceName"]
-        config.authority = queryParam["authority"]
+        config.serviceName = queryParam["serviceName"] ?: queryParam["path"]?.takeIf { config.network == NetworkType.GRPC.type }
+        config.authority = queryParam["authority"] ?: queryParam["host"]?.takeIf { config.network == NetworkType.GRPC.type }
         config.xhttpMode = queryParam["mode"]
         config.xhttpExtra = queryParam["extra"]
         config.finalMask = queryParam["fm"] ?: queryParam["finalMask"]
+        config.browserDialerMode = queryParam["browserDialer"]
 
         config.security = queryParam["security"]
         if (config.security != AppConfig.TLS && config.security != AppConfig.REALITY) {
@@ -128,6 +133,7 @@ open class FmtBase {
         config.mldsa65Verify?.nullIfBlank()?.let { dicQuery["pqv"] = it }
         config.flow?.nullIfBlank()?.let { dicQuery["flow"] = it }
         config.finalMask?.nullIfBlank()?.let { dicQuery["fm"] = it }
+        config.browserDialerMode?.nullIfBlank()?.let { dicQuery["browserDialer"] = it }
         config.kcpMtu?.let { dicQuery["mtu"] = it.toString() }
         config.kcpTti?.let { dicQuery["tti"] = it.toString() }
         // Add two keys for compatibility: "insecure" and "allowInsecure"
@@ -144,6 +150,7 @@ open class FmtBase {
             NetworkType.TCP -> {
                 dicQuery["headerType"] = config.headerType?.ifEmpty { "none" }.orEmpty()
                 config.host?.nullIfBlank()?.let { dicQuery["host"] = it }
+                config.path?.nullIfBlank()?.let { dicQuery["path"] = it }
             }
 
             NetworkType.KCP -> {

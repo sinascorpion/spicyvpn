@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.v2ray.ang.R
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.tunnel.TorBridgeConfig
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,8 @@ fun TorBridgeSettingsDialog(onDismiss: () -> Unit) {
         if (list == null) "" else (0 until list.length()).joinToString("\n") { list.getString(it) }
     }.getOrDefault("")
     var mode by remember { mutableStateOf(MmkvManager.decodeSettingsString("pref_tor_bridge_mode") ?: "none") }
+    var country by remember { mutableStateOf(MmkvManager.decodeSettingsString("pref_tor_exit_country").orEmpty()) }
+    var countryMenu by remember { mutableStateOf(false) }
     var lines by remember { mutableStateOf(MmkvManager.decodeSettingsString("pref_tor_bridge_lines").orEmpty()) }
     var menu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -31,8 +35,20 @@ fun TorBridgeSettingsDialog(onDismiss: () -> Unit) {
     var testing by remember { mutableStateOf(false) }
     var latency by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     val snowflakeOptions = remember { defaults("snowflake").lines().filter { it.isNotBlank() } }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Tor settings") }, text = {
+    val invalidBridge = stringResource(R.string.tor_invalid_bridge)
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(stringResource(R.string.tor_settings_title)) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            Box {
+                TextButton(onClick = { countryMenu = true }) {
+                    Text(if (country.isBlank()) "Exit country: Automatic" else java.util.Locale("", country).displayCountry)
+                }
+                DropdownMenu(expanded = countryMenu, onDismissRequest = { countryMenu = false }) {
+                    (listOf("") + "US CA GB DE FR NL SE CH FI NO AT AU JP SG ES IT PL CZ RO BR".split(" ")).forEach { code ->
+                        DropdownMenuItem(text = { Text(if (code.isBlank()) "Automatic" else java.util.Locale("", code).displayCountry) },
+                            onClick = { country = code; countryMenu = false })
+                    }
+                }
+            }
             Box {
                 TextButton(onClick = { menu = true }) { Text(if (mode == "meek_lite") "meek" else mode) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -51,8 +67,8 @@ fun TorBridgeSettingsDialog(onDismiss: () -> Unit) {
                             val result = latency[bridge]
                             Text("Snowflake ${index + 1}" + when {
                                 result == null -> ""
-                                result < 0 -> " - Unreachable"
-                                else -> " - Broker TCP ${result}ms"
+                                result < 0 -> " - " + stringResource(R.string.tor_unreachable)
+                                else -> " - " + stringResource(R.string.tor_broker_latency, result)
                             })
                         }
                     }
@@ -77,9 +93,9 @@ fun TorBridgeSettingsDialog(onDismiss: () -> Unit) {
                             latency = results
                         } finally { testing = false }
                     }
-                }) { Text(if (testing) "Testing..." else "Test broker reachability") }
+                }) { Text(stringResource(if (testing) R.string.tor_testing else R.string.tor_test_broker)) }
             }
-            OutlinedTextField(lines, { lines = it; error = null }, label = { Text("Custom bridges (optional)") },
+            OutlinedTextField(lines, { lines = it; error = null }, label = { Text(stringResource(R.string.tor_custom_bridges)) },
                 modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 10,
                 isError = error != null)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -90,13 +106,14 @@ fun TorBridgeSettingsDialog(onDismiss: () -> Unit) {
         if (custom.isNotEmpty()) {
             val transports = custom.map { it.substringBefore(' ') }.distinct()
             if (transports.size != 1 || transports.single() !in TorBridgeConfig.modes.drop(1)) {
-                error = "Enter bridge lines for one supported transport"
+                error = invalidBridge
                 return@TextButton
             }
             mode = transports.single()
         }
         MmkvManager.encodeSettings("pref_tor_bridge_mode", mode)
+        MmkvManager.encodeSettings("pref_tor_exit_country", country)
         MmkvManager.encodeSettings("pref_tor_bridge_lines", lines.trim())
         onDismiss()
-    }) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+    }) { Text(stringResource(R.string.tor_save)) } }, dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.tor_cancel)) } })
 }

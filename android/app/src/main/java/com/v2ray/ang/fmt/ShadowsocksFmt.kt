@@ -51,18 +51,32 @@ object ShadowsocksFmt : FmtBase() {
 
         if (!uri.rawQuery.isNullOrEmpty()) {
             val queryParam = getQueryParam(uri)
-            if (queryParam["plugin"]?.contains("obfs=http") == true) {
-                val queryPairs = HashMap<String, String>()
-                for (pair in queryParam["plugin"]?.split(";") ?: listOf()) {
-                    val idx = pair.split("=")
-                    if (idx.count() == 2) {
-                        queryPairs.put(idx.first(), idx.last())
+            val plugin = queryParam["plugin"]
+            config.ssUdpOverTcp = queryParam["uot"] == "1"
+            config.ssMux = queryParam["mux"] == "1"
+            if (!plugin.isNullOrBlank()) {
+                val (name, options) = runCatching { ShadowsocksPluginConfig.options(plugin) }.getOrNull() ?: return null
+                if (queryParam["type"] !in listOf(null,"", "tcp", "raw") || queryParam["security"] !in listOf(null,"","none") ||
+                    queryParam["headerType"] !in listOf(null,"","none") || queryParam.containsKey("fm") || queryParam.containsKey("finalMask")) return null
+                config.ssPlugin = plugin
+                // Preview only: the complete SIP002 plugin config drives Mihomo.
+                if (name == "obfs") {
+                    config.network = NetworkType.TCP.type
+                    config.headerType = if (options["mode"] == "http") "http" else "none"
+                    config.host = options["host"] as? String
+                } else {
+                    config.network = NetworkType.WS.type
+                    config.host = options["host"] as? String
+                    config.path = options["path"] as? String ?: "/"
+                    if (options["tls"] == true) {
+                        config.security = AppConfig.TLS
+                        config.sni = options["host"] as? String
                     }
                 }
-                config.network = NetworkType.TCP.type
-                config.headerType = "http"
-                config.host = queryPairs["obfs-host"]
-                config.path = queryPairs["path"]
+            } else {
+                getItemFormQuery(config,queryParam)
+                if ((config.ssUdpOverTcp == true || config.ssMux == true) &&
+                    (config.network !in listOf(null, "", "tcp") || config.headerType == "http" || !config.security.isNullOrBlank())) return null
             }
         }
 
@@ -121,6 +135,10 @@ object ShadowsocksFmt : FmtBase() {
     fun toUri(config: ProfileItem): String {
         val pw = "${config.method}:${config.password}"
 
-        return toUri(config, Utils.encode(pw, true), null)
+        val query = config.ssPlugin?.takeIf { it.isNotBlank() }?.let { hashMapOf("plugin" to it) }
+            ?: getQueryDic(config)
+        if (config.ssUdpOverTcp==true) query["uot"]="1"
+        if (config.ssMux==true) query["mux"]="1"
+        return toUri(config, Utils.encode(pw, true), query.takeIf { it.isNotEmpty() })
     }
 }

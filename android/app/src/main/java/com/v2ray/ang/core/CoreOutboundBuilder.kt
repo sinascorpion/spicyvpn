@@ -37,6 +37,12 @@ object CoreOutboundBuilder {
             EConfigType.OPENVPN -> toOutboundOpenVpn(profileItem)
             EConfigType.DNSTT -> toOutboundDnstt(profileItem)
             EConfigType.AETHER -> toOutboundAether()
+            EConfigType.FIREFOX -> toOutboundAether()?.apply {
+                settings?.servers?.firstOrNull()?.users = listOf(OutboundBean.OutSettingsBean.ServersBean.SocksUsersBean().apply {
+                    user = "spicyvpn"
+                    pass = com.v2ray.ang.tunnel.FirefoxBridge.password
+                })
+            }
             EConfigType.MIHOMO -> toOutboundAether()
             EConfigType.MASTERDNS, EConfigType.STORMDNS -> toOutboundAether()
             else -> null
@@ -188,6 +194,7 @@ object CoreOutboundBuilder {
     }
 
     private fun toOutboundShadowsocks(profileItem: ProfileItem): OutboundBean? {
+        if (com.v2ray.ang.fmt.ShadowsocksPluginConfig.requiresBridge(profileItem)) return toOutboundAether()
         val outboundBean = createInitOutbound(EConfigType.SHADOWSOCKS)
 
         outboundBean?.settings?.servers?.first()?.let { server ->
@@ -624,7 +631,17 @@ object CoreOutboundBuilder {
      */
     fun populateTlsSettings(streamSettings: OutboundBean.StreamSettingsBean, profileItem: ProfileItem, sniExt: String?) {
         val streamSecurity = profileItem.security.orEmpty()
-        val allowInsecure = profileItem.insecure == true && profileItem.pinnedCA256.isNullOrEmpty()
+        if (profileItem.configType == EConfigType.VLESS &&
+            (streamSecurity.isBlank() || streamSecurity.equals("none", ignoreCase = true))) {
+            streamSettings.security = "none"
+            streamSettings.tlsSettings = null
+            streamSettings.realitySettings = null
+            return
+        }
+        require(streamSecurity != AppConfig.TLS || profileItem.insecure != true ||
+            !profileItem.pinnedCA256.isNullOrBlank() || !profileItem.verifyPeerCertByName.isNullOrBlank()) {
+            "This Xray version requires a certificate pin or verified peer name. Fetch the certificate fingerprint in the editor."
+        }
         val sni = if (profileItem.sni.isNullOrEmpty()) {
             when {
                 sniExt.isNotNullEmpty() && Utils.isDomainName(sniExt) -> sniExt
@@ -643,7 +660,7 @@ object CoreOutboundBuilder {
             "Custom cipher suites are only supported for TLS, not REALITY"
         }
         val tlsSetting = OutboundBean.StreamSettingsBean.TlsSettingsBean(
-            allowInsecure = allowInsecure,
+            allowInsecure = false,
             serverName = sni.nullIfBlank(),
             fingerprint = cipherFingerprint,
             cipherSuites = cipherSuites,

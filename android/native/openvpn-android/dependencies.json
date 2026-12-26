@@ -1,11 +1,11 @@
 {
   "ovpn": {
     "repository": "OpenVPN/openvpn3",
-    "tag": "release/3.11.8"
+    "tag": "release/3.11.9"
   },
   "asio": {
     "repository": "chriskohlhoff/asio",
-    "tag": "asio-1-39-0"
+    "tag": "asio-1-40-0"
   },
   "fmt": {
     "repository": "fmtlib/fmt",
@@ -13,14 +13,14 @@
   },
   "lz4": {
     "repository": "lz4/lz4",
-    "tag": "v1.11.0"
+    "tag": "v1.12.0"
   },
   "mbedtls": {
     "repository": "Mbed-TLS/mbedtls",
-    "tag": "v3.6.7"
+    "tag": "v3.6.8"
   },
   "mbedframework": {
     "repository": "Mbed-TLS/mbedtls-framework",
-    "tag": "dde0c4a0e448a0552f18817dcea633bb851fd288"
+    "tag": "ced31491c5ec907a6be533512f19dc1779230ac1"
   }
 }

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tor_settings_title">Tor settings</string>
+    <string name="tor_unreachable">Unavailable</string>
+    <string name="tor_broker_latency">Broker TCP: %1$d ms</string>
+    <string name="tor_testing">Testing…</string>
+    <string name="tor_test_broker">Test broker connection</string>
+    <string name="tor_custom_bridges">Custom bridges (optional)</string>
+    <string name="tor_invalid_bridge">Enter bridges that all use the same supported transport.</string>
+    <string name="tor_save">Save</string>
+    <string name="tor_cancel">Cancel</string>
+</resources>
