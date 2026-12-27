@@ -706,7 +706,7 @@
       const button = (label, click) => {
         const b = mk('button', label); b.type = 'button'; b.onclick = click; return b;
       };
-      let session = '', timer, busy = false, disposed = false;
+      let session = '', timer, busy = false, disposed = false, challenge;
       const api = (path, body) => window.spicy.call('firefox-api', path, body);
       const reload = button(copy.refresh, () => run(refresh));
       const run = async action => {
@@ -751,9 +751,28 @@
         });
       }
       function resetLogin() {
-        clearTimeout(timer); session = ''; pass.value = answer.value = email.value = '';
+        clearTimeout(timer); session = ''; challenge = null; pass.value = answer.value = email.value = '';
         box.hidden = false; add.hidden = false; cancel.hidden = verify.hidden = answer.hidden = image.hidden = true;
         image.removeAttribute('src');
+      }
+      function pollLogin(previous, retries = 0) {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (disposed || !session) return;
+          if (busy) return pollLogin(previous, retries);
+          run(async () => {
+            try {
+              const view = await api('/signin/'+session);
+              // The answer is queued before the core publishes its next snapshot.
+              if (previous && view.step === previous.step && view.updated === previous.updated && retries < 20)
+                return pollLogin(previous, retries + 1);
+              await showStep(view);
+            } catch (error) {
+              if (!disposed && retries < 3) return pollLogin(previous, retries + 1);
+              resetLogin(); throw error;
+            }
+          });
+        }, previous ? 400 : 750);
       }
       async function showStep(view) {
         if (disposed) return;
@@ -768,6 +787,7 @@
         cancel.hidden = false;
         image.hidden = view.step !== 'need_captcha';
         if (!image.hidden) image.src = view.captcha.startsWith('data:image/') ? view.captcha : 'data:image/png;base64,' + view.captcha;
+        challenge = view;
         verify.hidden = view.step === 'working';
         answer.hidden = verify.hidden || view.step === 'need_email_link';
         if (!answer.hidden) {
@@ -775,10 +795,7 @@
           answer.setAttribute('aria-label', answer.placeholder);
           answer.focus();
         }
-        if (verify.hidden) timer = setTimeout(() => run(async () => {
-          try { await showStep(await api('/signin/'+session)); }
-          catch (error) { resetLogin(); throw error; }
-        }), 750);
+        if (verify.hidden) pollLogin();
       }
       const add = button(addText, () => run(async () => {
         email.required = pass.required = true;
@@ -794,7 +811,13 @@
       const verify = button(verifyText, () => run(async () => {
         if (!answer.hidden && !answer.value.trim()) return answer.focus();
         const value = answer.value.trim(); answer.value = '';
-        await showStep(await api('/signin/'+session, {value}));
+        const result = await api('/signin/'+session, {value});
+        if (disposed) return;
+        if (result.step === challenge.step && result.updated === challenge.updated) {
+          verify.hidden = answer.hidden = image.hidden = true;
+          status.textContent = '…';
+          pollLogin(challenge);
+        } else await showStep(result);
       }));
       const cancel = button(cancelText, () => run(async () => {
         try { await api('/signin/'+session, {remove:true}); } finally { resetLogin(); status.textContent = ''; }
@@ -1206,6 +1229,8 @@
       const u = new URL(raw);
       const scheme = u.protocol.replace(':', '').toLowerCase();
       const p = u.searchParams;
+      if (scheme === 'firefox' && u.hostname === 'local')
+        return { proto:'firefox', name:out.name, country:p.get('country') || profile.data?.country || '' };
       if (scheme === 'vless') return { proto: 'vless', name: out.name, host: u.hostname, port: u.port || '443', uuid: decodeURIComponent(u.username), flow: p.get('flow') || '', encryption: p.get('encryption') || 'none', net: p.get('type') || 'tcp', headerType: p.get('headerType') || 'none', reqHost: p.get('host') || p.get('authority') || '', reqPath: p.get('path') || p.get('serviceName') || p.get('seed') || '', mode: p.get('mode') || '', extra: p.get('extra') || '', sec: p.get('security') || 'none', sni: p.get('sni') || '', fp: p.get('fp') || '', alpn: p.get('alpn') || '', insecure: p.get('allowInsecure') || p.get('insecure') || '', pbk: p.get('pbk') || '', sid: p.get('sid') || '', spx: p.get('spx') || '' };
       if (scheme === 'trojan') return { proto: 'trojan', name: out.name, host: u.hostname, port: u.port || '443', pass: decodeURIComponent(u.username), net: p.get('type') || 'tcp', headerType: p.get('headerType') || 'none', reqHost: p.get('host') || '', reqPath: p.get('path') || p.get('serviceName') || '', mode: p.get('mode') || '', sec: p.get('security') || 'tls', sni: p.get('sni') || '', fp: p.get('fp') || '', alpn: p.get('alpn') || '', insecure: p.get('allowInsecure') || p.get('insecure') || '', pbk: p.get('pbk') || '', sid: p.get('sid') || '' };
       if (scheme === 'hy2' || scheme === 'hysteria2') return { proto: 'hy2', name: out.name, host: u.hostname, port: u.port || '443', auth: decodeURIComponent(u.username), sni: p.get('sni') || '', obfs: p.get('obfs') || '', obfsPass: p.get('obfs-password') || '', pin: p.get('pinSHA256') || '', insecure: p.get('insecure') || p.get('allowInsecure') || '' };

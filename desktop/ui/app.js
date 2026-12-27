@@ -13,10 +13,10 @@ async function decodeQrDataUrl(dataUrl) {
     img.onerror = () => reject(new Error('Invalid image for QR decoding.'));
     img.src = dataUrl;
   });
-  const tryScan = (scale, threshold = false) => {
+  const tryScan = (scale, threshold = false, dotted = false) => {
     const pad = 24;
-    const w = Math.max(1, Math.min(2400, Math.round(image.naturalWidth * scale)));
-    const h = Math.max(1, Math.min(2400, Math.round(image.naturalHeight * scale)));
+    const w = Math.max(1, Math.round(image.naturalWidth * scale));
+    const h = Math.max(1, Math.round(image.naturalHeight * scale));
     const canvas = document.createElement('canvas');
     canvas.width = w + pad * 2;
     canvas.height = h + pad * 2;
@@ -26,7 +26,19 @@ async function decodeQrDataUrl(dataUrl) {
     if (scale > 1) ctx.imageSmoothingEnabled = false;
     ctx.drawImage(image, pad, pad, w, h);
     const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    if (threshold) {
+    if (dotted) {
+      // Join gaps between round modules, then restore their original edges.
+      const pixels = imgData.data, stride = canvas.width, size = pixels.length / 4;
+      const dark = new Uint8Array(size), temp = new Uint8Array(size);
+      for (let i=0; i<size; i++) dark[i] = +(pixels[4*i]+pixels[4*i+1]+pixels[4*i+2] < 570);
+      for (const expand of [true,false]) {
+        for (let i=1; i<size-1; i++) temp[i] = expand
+          ? dark[i-1] | dark[i] | dark[i+1] : dark[i-1] & dark[i] & dark[i+1];
+        for (let i=stride; i<size-stride; i++) dark[i] = expand
+          ? temp[i-stride] | temp[i] | temp[i+stride] : temp[i-stride] & temp[i] & temp[i+stride];
+      }
+      for (let i=0; i<size; i++) pixels[4*i] = pixels[4*i+1] = pixels[4*i+2] = dark[i] ? 0 : 255;
+    } else if (threshold) {
       const d = imgData.data;
       for (let i = 0; i < d.length; i += 4) {
         const v = (d[i] + d[i + 1] + d[i + 2]) < 384 ? 0 : 255;
@@ -40,7 +52,8 @@ async function decodeQrDataUrl(dataUrl) {
   const fitScale = maxDim > 2200 ? 2200 / maxDim : 1;
   return tryScan(fitScale, false)
     || tryScan(fitScale, true)
-    || (maxDim < 600 ? (tryScan(2, false) || tryScan(2, true)) : null);
+    || tryScan(fitScale, false, true)
+    || (maxDim < 600 ? (tryScan(2, false) || tryScan(2, true) || tryScan(2, false, true)) : null);
 }
 function toast(msg) { error(msg); }
 function run(handler) { return (...args) => Promise.resolve().then(() => handler(...args)).catch(error); }

@@ -6,7 +6,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.EncodeHintType
-import com.google.zxing.NotFoundException
+import com.google.zxing.ReaderException
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.qrcode.QRCodeReader
@@ -66,8 +66,9 @@ object QRCodeDecoder {
 
                 try {
                     qrReader.decode(BinaryBitmap(GlobalHistogramBinarizer(source)), HINTS).text
-                } catch (e: NotFoundException) {
-                    qrReader.decode(BinaryBitmap(GlobalHistogramBinarizer(source.invert())), HINTS).text
+                } catch (e: ReaderException) {
+                    runCatching { qrReader.decode(BinaryBitmap(GlobalHistogramBinarizer(source.invert())), HINTS).text }
+                        .getOrNull() ?: StyledQr.decode(pixels, it.width, it.height, HINTS)
                 }
             }.getOrNull()
         }
