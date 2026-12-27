@@ -181,6 +181,11 @@ class SwitchableEngine extends EventEmitter {
     this.base.cancelled = true; this.base.abort?.abort();
     return this.serial(async () => { await this.stopFront(); return this.base.disconnect(); });
   }
+  firefoxApi(route, body) { return this.serial(async () => {
+    if (this.front) throw new Error('Disconnect first.');
+    return this.base.firefoxApi(route, body);
+  }); }
+  closeFirefoxManager() { return this.serial(() => this.base.closeFirefoxManager()); }
   manageFirefox() { return this.serial(async () => {
     if (this.front) throw new Error('Disconnect first.');
     return this.base.manageFirefox();

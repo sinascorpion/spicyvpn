@@ -10,6 +10,8 @@ process.on('message', async ({ id, method, args }) => {
     else if (method === 'connect') value = await engine.connect(...args);
     else if (method === 'disconnect') value = await engine.disconnect();
     else if (method === 'manageFirefox') value = await engine.manageFirefox();
+    else if (method === 'firefoxApi') value = await engine.firefoxApi(...args);
+    else if (method === 'closeFirefoxManager') value = await engine.closeFirefoxManager();
     else throw new Error('Invalid worker command');
     send({ id, value });
   } catch (error) { send({ id, error: error.message }); }

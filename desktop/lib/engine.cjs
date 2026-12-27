@@ -164,7 +164,13 @@ class Engine extends EventEmitter {
     } catch (error) {await this.closeFirefoxManager();throw error;}
   }); }
   async firefoxApi(route, body) {
-    if (typeof route !== 'string' || !route.startsWith('/') || route.includes('..') || route.includes('://')) {
+    const method = body == null ? 'GET' : body.remove === true ? 'DELETE' : 'POST';
+    const allowed = {
+      GET: /^\/(?:accounts|signin\/[a-zA-Z0-9_-]+)$/,
+      POST: /^\/(?:signin(?:\/[a-zA-Z0-9_-]+)?|accounts\/(?:order|[a-zA-Z0-9_-]+\/(?:enabled|refresh)))$/,
+      DELETE: /^\/(?:accounts|signin)\/[a-zA-Z0-9_-]+$/
+    };
+    if (typeof route !== 'string' || !allowed[method].test(route)) {
       throw new Error('Invalid Firefox API route');
     }
     if (!this.firefoxManagerInfo || !this.firefoxManager?.pid || this.firefoxManager.exitCode !== null) {
@@ -172,9 +178,9 @@ class Engine extends EventEmitter {
     }
     const { base, token } = this.firefoxManagerInfo;
     const response = await fetch(base + '/api' + route, {
-      method: body === undefined ? 'GET' : 'POST',
+      method, redirect: 'error',
       headers: { 'X-Local-Token': token, 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: method === 'POST' ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(15000)
     });
     const text = await response.text();
@@ -185,6 +191,7 @@ class Engine extends EventEmitter {
   }
   async closeFirefoxManager() {
     const child = this.firefoxManager;
+    this.firefoxManagerInfo = null;
     this.firefoxManager = null;
     if (!child?.pid || child.exitCode!==null || child.signalCode) return;
     const exited = new Promise(resolve=>child.once('exit',resolve));

@@ -685,57 +685,138 @@
         ['JP', 'Japan (JP)'], ['SG', 'Singapore (SG)']
       ], pre.country || '');
 
+      const [emailText, passwordText, addText, verifyText, cancelText, confirmText, doneText] = ({
+        fa: ['ایمیل فایرفاکس','رمز عبور','افزودن حساب','تأیید','لغو','این حساب حذف شود؟','حساب اضافه شد'],
+        ru: ['Почта Firefox','Пароль','Добавить аккаунт','Подтвердить','Отмена','Удалить аккаунт?','Аккаунт добавлен'],
+        zh: ['Firefox 邮箱','密码','添加账号','验证','取消','删除此账号？','账号已添加']
+      })[lang] || ['Firefox email','Password','Add account','Verify','Cancel','Remove this account?','Account added'];
+      const box = mk('div', undefined, 'stack');
+      const email = mk('input'), pass = mk('input'), answer = mk('input');
+      const field = (label, input, type, autocomplete) => {
+        input.type = type; input.autocomplete = autocomplete;
+        const row = mk('label', label); row.append(input); box.append(row);
+      };
+      field(emailText, email, 'email', 'username');
+      field(passwordText, pass, 'password', 'current-password');
       const status = mk('div', undefined, 'muted');
-      status.style.fontSize = '12px';
-      status.style.margin = '6px 0';
-      const list = mk('div');
-      list.style.display = 'flex';
-      list.style.flexDirection = 'column';
-      list.style.gap = '6px';
-      list.style.margin = '8px 0';
-
-      const renderAccounts = async () => {
-        status.textContent = '...';
-        list.textContent = '';
-        try {
-          const data = await window.spicy.call('firefox-api', '/accounts');
-          const items = Array.isArray(data?.accounts) ? data.accounts : [];
-          status.textContent = items.length ? '' : copy.empty;
-          items.forEach((acc, idx) => {
-            const row = mk('div');
-            row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 10px;border:1px solid var(--border,#333);border-radius:8px;background:var(--surface,#1e1e1e);';
-            const label = mk('span', `${idx + 1}. ${acc.email || acc.id}`);
-            label.style.cssText = 'font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;';
-            const controls = mk('div');
-            controls.style.cssText = 'display:flex;gap:4px;align-items:center;';
-            const toggle = mk('button', acc.enabled === false ? copy.off : copy.on);
-            toggle.type = 'button';
-            toggle.onclick = async () => {
-              await window.spicy.call('firefox-api', `/accounts/${encodeURIComponent(acc.id)}`, { enabled: acc.enabled === false });
-              await renderAccounts();
-            };
-            const del = mk('button', copy.remove);
-            del.type = 'button';
-            del.onclick = async () => {
-              await window.spicy.call('firefox-api', `/accounts/${encodeURIComponent(acc.id)}/delete`, {});
-              await renderAccounts();
-            };
-            controls.append(toggle, del);
-            row.append(label, controls);
-            list.append(row);
+      status.setAttribute('role','status');
+      const image = mk('img'); image.alt = 'CAPTCHA'; image.style.maxWidth = '100%';
+      answer.autocomplete = 'one-time-code';
+      const list = mk('div', undefined, 'stack');
+      const button = (label, click) => {
+        const b = mk('button', label); b.type = 'button'; b.onclick = click; return b;
+      };
+      let session = '', timer, busy = false, disposed = false;
+      const api = (path, body) => window.spicy.call('firefox-api', path, body);
+      const reload = button(copy.refresh, () => run(refresh));
+      const run = async action => {
+        if (busy || disposed) return;
+        busy = true;
+        add.disabled = verify.disabled = reload.disabled = true;
+        try { await action(); } catch (error) {
+          status.textContent = error.message;
+          if (!session) box.hidden = false;
+        } finally { busy = false; add.disabled = verify.disabled = reload.disabled = false; }
+      };
+      async function refresh() {
+        const {accounts} = await api('/accounts');
+        if (disposed) return;
+        list.replaceChildren();
+        if (!accounts.length) list.append(mk('span', copy.empty, 'muted'));
+        accounts.forEach((acc, i) => {
+          const row = mk('div', undefined, 'editor-tools');
+          const label = button((i+1) + '. ' + (acc.email || acc.id), () => {
+            if (session || busy) return;
+            email.value = acc.email || ''; pass.value = ''; pass.focus();
           });
-        } catch (err) {
-          status.textContent = err.message || String(err);
+          label.title = addText;
+          label.style.cssText = 'flex:1;overflow-wrap:anywhere;min-width:120px';
+          row.append(label);
+          const action = (title, path, body) => button(title, () => run(async () => {
+            if (session || (body.remove && !window.confirm(confirmText))) return;
+            await api(path, body);
+            await refresh();
+          }));
+          const path = '/accounts/' + encodeURIComponent(acc.id);
+          for (const delta of [-1,1]) {
+            const ids = accounts.map(a => a.id);
+            const j = i + delta;
+            if (j < 0 || j >= ids.length) continue;
+            [ids[i], ids[j]] = [ids[j], ids[i]];
+            row.append(action(delta < 0 ? copy.up : copy.down, '/accounts/order', {ids}));
+          }
+          row.append(action(acc.enabled ? copy.on : copy.off, path+'/enabled', {enabled: !acc.enabled}),
+            action(copy.refresh, path+'/refresh', {}), action(copy.remove, path, {remove:true}));
+          list.append(row);
+        });
+      }
+      function resetLogin() {
+        clearTimeout(timer); session = ''; pass.value = answer.value = email.value = '';
+        box.hidden = false; add.hidden = false; cancel.hidden = verify.hidden = answer.hidden = image.hidden = true;
+        image.removeAttribute('src');
+      }
+      async function showStep(view) {
+        if (disposed) return;
+        session = view.id;
+        status.textContent = view.error || view.message || '';
+        if (['done','failed','cancelled'].includes(view.step)) {
+          resetLogin();
+          if (view.step === 'done') { status.textContent = doneText; await refresh(); }
+          return;
         }
+        box.hidden = add.hidden = true;
+        cancel.hidden = false;
+        image.hidden = view.step !== 'need_captcha';
+        if (!image.hidden) image.src = view.captcha.startsWith('data:image/') ? view.captcha : 'data:image/png;base64,' + view.captcha;
+        verify.hidden = view.step === 'working';
+        answer.hidden = verify.hidden || view.step === 'need_email_link';
+        if (!answer.hidden) {
+          answer.placeholder = view.message || verifyText;
+          answer.setAttribute('aria-label', answer.placeholder);
+          answer.focus();
+        }
+        if (verify.hidden) timer = setTimeout(() => run(async () => {
+          try { await showStep(await api('/signin/'+session)); }
+          catch (error) { resetLogin(); throw error; }
+        }), 750);
+      }
+      const add = button(addText, () => run(async () => {
+        email.required = pass.required = true;
+        const valid = email.reportValidity() && pass.reportValidity();
+        email.required = pass.required = false;
+        if (!valid) return;
+        status.textContent = '…';
+        const login = api('/signin', {email:email.value.trim(),password:pass.value});
+        pass.value = '';
+        await showStep(await login);
+      }));
+      add.className = 'primary';
+      const verify = button(verifyText, () => run(async () => {
+        if (!answer.hidden && !answer.value.trim()) return answer.focus();
+        const value = answer.value.trim(); answer.value = '';
+        await showStep(await api('/signin/'+session, {value}));
+      }));
+      const cancel = button(cancelText, () => run(async () => {
+        try { await api('/signin/'+session, {remove:true}); } finally { resetLogin(); status.textContent = ''; }
+      }));
+      const buttons = mk('div', undefined, 'editor-tools');
+      buttons.append(add, verify, cancel, reload);
+      form.append(note, box, status, image, answer, buttons, list);
+      resetLogin();
+      form.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && [email,pass,answer].includes(e.target)) {
+          e.preventDefault(); (session ? verify : add).click();
+        }
+      });
+      const panel = document.querySelector('#panel');
+      const cleanup = () => {
+        disposed = true; resetLogin(); observer.disconnect(); panel.removeEventListener('close', cleanup);
+        window.spicy.call('firefox-close').catch(() => {});
       };
-
-      const refreshBtn = mk('button', copy.load);
-      refreshBtn.type = 'button';
-      refreshBtn.onclick = async () => {
-        refreshBtn.textContent = copy.refresh;
-        await renderAccounts();
-      };
-      form.append(note, refreshBtn, status, list);
+      const observer = new MutationObserver(() => { if (!form.isConnected) cleanup(); });
+      observer.observe(document.querySelector('#panel-content'), {childList:true});
+      panel.addEventListener('close', cleanup);
+      run(refresh);
       buildUri = () => country.value ? `firefox://local?country=${encodeURIComponent(country.value)}` : 'firefox://local';
     } else if (proto === 'aether') {
       const mode = selField('Protocol / Mode', [

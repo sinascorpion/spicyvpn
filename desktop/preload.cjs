@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 const commands = new Set(['initial', 'settings', 'import', 'clipboard', 'file', 'edit', 'delete', 'folder', 'assign', 'favorite', 'order', 'expand', 'refresh', 'discover', 'test', 'connect', 'disconnect', 'share', 'copy', 'logs', 'sponsor-contact']);
 commands.add('custom-cleanup');
 commands.add('manage-firefox');
+commands.add('firefox-api');
+commands.add('firefox-close');
 commands.add('fetch-cert-pin');
 commands.add('unlock-profile');
 commands.add('save-chain');

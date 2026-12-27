@@ -71,7 +71,10 @@ function parseLink(text) {
     }
     return profile(unescape(u.hash.slice(1)) || 'DNS', 'dns', { resolver }, text, 'DNS');
   }
-  if (/^firefox:\/\/local$/i.test(text)) return profile('Firefox', 'firefox', {}, text, 'Firefox');
+  if (/^firefox:\/\/local(?:\?country=[a-z]{2})?$/i.test(text)) {
+    const country = new URL(text).searchParams.get('country')?.toUpperCase();
+    return profile('Firefox', 'firefox', country ? { country } : {}, text, 'Firefox');
+  }
   if (text.startsWith('vmess://')) {
     const c = JSON.parse(decode64(text.slice(8)));
     const addr = c.add.includes(':') && !c.add.startsWith('[') ? '['+c.add+']' : c.add;

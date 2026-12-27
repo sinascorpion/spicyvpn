@@ -30,7 +30,7 @@
     "source": "https://wiki.metacubex.one/en/config/proxies/wg/"
   },
   "DNSTT": {
-    "version": "v1.20260501.0 / build ead4fa247849",
+    "version": "v1.20260501.0 / build d6307fde226e",
     "revision": "0c5c52a57d899c05428c116898941761a2ed83c2",
     "source": "https://www.bamsoftware.com/software/dnstt/"
   },
