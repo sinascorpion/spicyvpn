@@ -7,14 +7,14 @@ import java.util.UUID
 import org.json.JSONObject
 
 object FirefoxBridge {
-    private var manager: Process? = null
+    @Volatile private var manager: Process? = null
 
     @Synchronized fun closeManager() {
         manager?.destroy()
         manager = null
     }
 
-    fun manage(context: Context): String {
+    fun manage(context: Context): Accounts {
         val dir = File(context.noBackupFilesDir, "firefox").apply { mkdirs() }
         val p = synchronized(this) {
             check(child?.isAlive != true) { "Disconnect Firefox first" }
@@ -24,27 +24,72 @@ object FirefoxBridge {
         }
         val address = java.util.concurrent.ArrayBlockingQueue<String>(1)
         Thread({
-            p.inputStream.bufferedReader().useLines { lines ->
-                lines.filter { it.startsWith("dashboard ") }.forEach { address.offer(it.substringAfter(' ')) }
+            try {
+                p.inputStream.bufferedReader().useLines { lines ->
+                    lines.filter { it.startsWith("dashboard ") }.forEach { address.offer(it.substringAfter(' ')) }
+                }
+            } catch (_: java.io.IOException) {
+                // Android closes this pipe when the owner stops the native process.
             }
         }, "firefox-accounts").apply { isDaemon = true; start() }
-        val host = address.poll(20, java.util.concurrent.TimeUnit.SECONDS) ?: error("Firefox account manager unavailable")
-        require(host.matches(Regex("127[.]0[.]0[.]1:[0-9]{1,5}")))
-        val base = "http://$host"
-        val api = java.net.URL("$base/api/session/link").openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
-        val path = try {
-            api.instanceFollowRedirects = false
-            api.connectTimeout = 5000
-            api.readTimeout = 5000
-            api.requestMethod = "POST"
-            api.setRequestProperty("X-Local-Token", File(dir, "local-api.token").readText().trim())
-            api.setRequestProperty("Content-Type", "application/json")
-            api.doOutput = true
-            api.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
-            JSONObject(api.inputStream.bufferedReader().use { it.readText() }).getString("path")
-        } finally { api.disconnect() }
-        require(path.matches(Regex("/app/login/[a-f0-9]{64}")))
-        return base + path
+        try {
+            val host = address.poll(20, java.util.concurrent.TimeUnit.SECONDS) ?: error("Firefox account manager unavailable")
+            require(host.matches(Regex("127[.]0[.]0[.]1:[0-9]{1,5}")))
+            check(manager === p && p.isAlive)
+            val token = File(dir, "local-api.token").readText().trim()
+            require(token.isNotBlank())
+            return Accounts(p, "http://$host/api", token)
+        } catch (problem: Exception) {
+            synchronized(this) { if (manager === p) closeManager() }
+            throw problem
+        }
+    }
+
+    class Accounts internal constructor(
+        private val process: Process, private val base: String, private val token: String
+    ) : AutoCloseable {
+        override fun close() = synchronized(FirefoxBridge) {
+            if (manager === process) closeManager()
+        }
+
+        private fun id(value: String) = value.also { require(it.matches(Regex("[A-Za-z0-9_-]+"))) }
+        fun list() = request("/accounts").getJSONArray("accounts")
+        fun signIn(email: String, password: String) =
+            request("/signin", JSONObject().put("email", email).put("password", password))
+        fun poll(session: String) = request("/signin/${id(session)}")
+        fun verify(session: String, value: String) =
+            request("/signin/${id(session)}", JSONObject().put("value", value))
+        fun cancel(session: String) = request("/signin/${id(session)}", delete = true)
+        fun remove(account: String) = request("/accounts/${id(account)}", delete = true)
+        fun enable(account: String, enabled: Boolean) =
+            request("/accounts/${id(account)}/enabled", JSONObject().put("enabled", enabled))
+        fun refresh(account: String) = request("/accounts/${id(account)}/refresh", JSONObject())
+        fun order(ids: List<String>) = request("/accounts/order", JSONObject().put("ids", org.json.JSONArray(ids.map(::id))))
+
+        private fun request(route: String, body: JSONObject? = null, delete: Boolean = false): JSONObject {
+            check(manager === process && process.isAlive)
+            val api = java.net.URL(base + route).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+            try {
+                api.instanceFollowRedirects = false
+                api.connectTimeout = 5000
+                api.readTimeout = 20000
+                api.useCaches = false
+                api.requestMethod = if (delete) "DELETE" else if (body == null) "GET" else "POST"
+                api.setRequestProperty("X-Local-Token", token)
+                api.setRequestProperty("Content-Type", "application/json")
+                if (body != null) {
+                    api.doOutput = true
+                    api.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                }
+                val code = api.responseCode
+                val stream = if (code in 200..299) api.inputStream else api.errorStream
+                val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) throw java.io.IOException(
+                    runCatching { JSONObject(text).getString("error") }.getOrNull() ?: "Firefox ($code)"
+                )
+                return if (text.isBlank()) JSONObject() else JSONObject(text)
+            } finally { api.disconnect() }
+        }
     }
     @Volatile private var child: Process? = null
     @Volatile var password = ""
@@ -77,8 +122,12 @@ object FirefoxBridge {
         }
         val ready = java.util.concurrent.CountDownLatch(1)
         Thread({
-            process.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { if (it == "proxy 127.0.0.1:$port") ready.countDown() }
+            try {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { if (it == "proxy 127.0.0.1:$port") ready.countDown() }
+                }
+            } catch (_: java.io.IOException) {
+                // Android closes this pipe when the owner stops the native process.
             }
         }, "firefox-bridge").apply { isDaemon = true; start() }
         repeat(90) {

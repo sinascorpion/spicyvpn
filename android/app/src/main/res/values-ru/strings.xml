@@ -488,6 +488,17 @@
     <string name="custom_organize">Упорядочить конфигурацию</string>
     <string name="custom_timeout">Время истекло</string>
     <string name="custom_tap_test">Нажмите для проверки</string>
-    <string name="firefox_accounts_hint">Добавьте аккаунты Firefox и задайте их приоритет на локальной панели (автоматический fallback). Нет аккаунта? Регистрация:</string>
+    <string name="firefox_accounts_hint">Добавьте аккаунты Firefox. Если один недоступен, приложение попробует следующий включённый аккаунт по порядку.</string>
+    <string name="fx_email">Электронная почта</string>
+    <string name="fx_password">Пароль</string>
+    <string name="fx_add">Добавить аккаунт</string>
+    <string name="fx_verify">Подтвердить</string>
+    <string name="fx_code">Код подтверждения</string>
+    <string name="fx_refresh">Обновить</string>
+    <string name="fx_remove">Удалить</string>
+    <string name="fx_done">Готово</string>
+    <string name="fx_added">Аккаунт добавлен</string>
+    <string name="fx_unavailable">Не удалось открыть список аккаунтов Firefox. Попробуйте ещё раз.</string>
+    <string name="fx_disconnect">Сначала отключите соединение Firefox.</string>
     <string name="firefox_add_config">Добавить конфигурацию</string>
 </resources>

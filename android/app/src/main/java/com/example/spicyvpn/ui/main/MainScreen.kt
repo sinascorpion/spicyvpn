@@ -1851,24 +1851,12 @@ fun CustomConnectScreen(
 
     // Protocol Chooser Dialog
     var firefoxAccounts by remember { mutableStateOf(false) }
+    var editingFirefox by remember { mutableStateOf(false) }
     if (firefoxAccounts) {
-        DisposableEffect(Unit) { onDispose { com.v2ray.ang.tunnel.FirefoxBridge.closeManager() } }
-        val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-        AlertDialog(onDismissRequest = { firefoxAccounts = false },
-            title = { Text("Firefox") },
-            text = {
-                androidx.compose.foundation.layout.Column {
-                    Text(stringResource(R.string.firefox_accounts_hint))
-                    TextButton(onClick = { uriHandler.openUri("https://accounts.firefox.com") }) {
-                        Text("accounts.firefox.com")
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = {
-                firefoxAccounts = false
-                importCustomText("firefox://local", "Firefox")
-            }) { Text(stringResource(R.string.firefox_add_config)) } },
-            dismissButton = { TextButton(onClick = { firefoxAccounts = false }) { Text("Cancel") } })
+        FirefoxAccountsDialog(editingFirefox, onClose = { firefoxAccounts = false }) {
+            firefoxAccounts = false
+            if (!editingFirefox) importCustomText("firefox://local", "Firefox")
+        }
     }
     if (showManualProtocolDialog) {
         // Protocols that launch ServerActivity (full v2rayNG editor)
@@ -1909,17 +1897,9 @@ fun CustomConnectScreen(
                             modifier = Modifier.fillMaxWidth().clickable {
                                 showManualProtocolDialog = false
                                 when {
-                                    protoKey == "firefox" -> coroutineScope.launch {
-                                        runCatching {
-                                            val url = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                com.v2ray.ang.tunnel.FirefoxBridge.manage(context)
-                                            }
-                                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-                                            firefoxAccounts = true
-                                        }.onFailure {
-                                            com.v2ray.ang.tunnel.FirefoxBridge.closeManager()
-                                            Toast.makeText(context, "Unable to open Firefox accounts", Toast.LENGTH_LONG).show()
-                                        }
+                                    protoKey == "firefox" -> {
+                                        editingFirefox = false
+                                        firefoxAccounts = true
                                     }
                                     protoKey in serverActivityProtocols -> {
                                         // Launch ServerActivity with full editor
@@ -2286,6 +2266,10 @@ fun CustomConnectScreen(
                                         val isCustomJson = config?.configType == com.v2ray.ang.enums.EConfigType.CUSTOM
 
                                         when {
+                                            node.url == "firefox://local" || config?.configType == com.v2ray.ang.enums.EConfigType.FIREFOX -> {
+                                                editingFirefox = true
+                                                firefoxAccounts = true
+                                            }
                                             config?.configType == com.v2ray.ang.enums.EConfigType.IKEV2 -> {
                                                 ikev2EditingNode = node; showIkev2Editor = true
                                             }

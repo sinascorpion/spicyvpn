@@ -477,6 +477,17 @@
     <string name="custom_update_subscription">به‌روزرسانی سابسکریپشن</string>
     <string name="custom_subscription_update_failed">به‌روزرسانی سابسکریپشن ناموفق بود</string>
     <string name="tor_before_config">تور قبل از کانفیگ (TCP)</string>
-    <string name="firefox_accounts_hint">در داشبورد محلی اکانت‌های Firefox را اضافه و اولویت‌بندی کنید (جایگزین خودکار / fallback). اکانت ندارید؟ ثبت‌نام در:</string>
+    <string name="firefox_accounts_hint">حساب‌های فایرفاکس را همین‌جا اضافه کنید. اگر حسابی در دسترس نبود، برنامه حساب فعال بعدی را به‌ترتیب فهرست امتحان می‌کند.</string>
+    <string name="fx_email">ایمیل</string>
+    <string name="fx_password">رمز عبور</string>
+    <string name="fx_add">افزودن حساب</string>
+    <string name="fx_verify">تأیید</string>
+    <string name="fx_code">کد تأیید</string>
+    <string name="fx_refresh">به‌روزرسانی</string>
+    <string name="fx_remove">حذف</string>
+    <string name="fx_done">تمام</string>
+    <string name="fx_added">حساب اضافه شد</string>
+    <string name="fx_unavailable">مدیریت حساب‌های فایرفاکس در دسترس نیست. دوباره تلاش کنید.</string>
+    <string name="fx_disconnect">اول اتصال فایرفاکس را قطع کنید.</string>
     <string name="firefox_add_config">افزودن کانفیگ</string>
 </resources>

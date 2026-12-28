@@ -510,6 +510,17 @@
     <string name="native_dns_method">Encryption method (0–5)</string>
     <string name="native_dns_resolvers">DNS resolvers (one per line)</string>
     <string name="configuration_text">Configuration text / link (optional)</string>
-    <string name="firefox_accounts_hint">Add Firefox accounts and set their priority in the local dashboard (automatic fallback). No account yet? Sign up at:</string>
+    <string name="firefox_accounts_hint">Add your Firefox accounts here. If an account is unavailable, the next enabled account is tried in order.</string>
+    <string name="fx_email">Email</string>
+    <string name="fx_password">Password</string>
+    <string name="fx_add">Add account</string>
+    <string name="fx_verify">Verify</string>
+    <string name="fx_code">Verification code</string>
+    <string name="fx_refresh">Refresh</string>
+    <string name="fx_remove">Remove</string>
+    <string name="fx_done">Done</string>
+    <string name="fx_added">Account added</string>
+    <string name="fx_unavailable">Cannot reach the Firefox account manager. Try again.</string>
+    <string name="fx_disconnect">Disconnect Firefox before managing accounts.</string>
     <string name="firefox_add_config">Add configuration</string>
 </resources>

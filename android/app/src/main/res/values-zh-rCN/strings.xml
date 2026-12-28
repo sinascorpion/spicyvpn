@@ -470,7 +470,18 @@
         <item>本地</item>
         <item>WebDAV</item>
     </string-array>
-    <string name="firefox_accounts_hint">请在本地面板添加 Firefox 账号并设置优先级（自动备用切换 / fallback）。还没有账号？前往注册：</string>
+    <string name="firefox_accounts_hint">在此添加 Firefox 账号。当前账号不可用时，应用将按顺序尝试下一个已启用的账号。</string>
+    <string name="fx_email">邮箱</string>
+    <string name="fx_password">密码</string>
+    <string name="fx_add">添加账号</string>
+    <string name="fx_verify">验证</string>
+    <string name="fx_code">验证码</string>
+    <string name="fx_refresh">刷新</string>
+    <string name="fx_remove">删除</string>
+    <string name="fx_done">完成</string>
+    <string name="fx_added">账号已添加</string>
+    <string name="fx_unavailable">无法访问 Firefox 账号管理器，请重试。</string>
+    <string name="fx_disconnect">请先断开 Firefox 连接。</string>
     <string name="firefox_add_config">添加配置</string>
 
 </resources>
